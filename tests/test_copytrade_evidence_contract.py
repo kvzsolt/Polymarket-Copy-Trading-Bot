@@ -6,8 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from integrations.pmledger.codec import PmledgerEvidenceCodec
-from integrations.pmledger.observation_sink import PmledgerObservationSink
+from pmcopy.integrations.pmledger.codec import PmledgerEvidenceCodec
+from pmcopy.integrations.pmledger.observation_sink import PmledgerObservationSink
 from tests.test_copytrade_evidence_outbox import outbox
 
 
