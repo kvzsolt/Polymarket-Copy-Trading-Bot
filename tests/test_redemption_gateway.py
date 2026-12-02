@@ -79,10 +79,10 @@ class GatewayScenario:
 
     async def get_json(self, url, **kwargs):
         """Dispatch official endpoint shapes and guard credential separation."""
-        if url == "https://data-api.polymarket.com/positions":
+        if url == "https://data-api.polymarket.com/v2/positions":
             assert "headers" not in kwargs
             assert kwargs["params"]["sizeThreshold"] == 0
-            return self.positions
+            return {"data": self.positions, "pagination": {"has_more": False}}
         if url == "https://gamma-api.polymarket.com/markets":
             assert not kwargs.get("headers")
             return self.metadata
