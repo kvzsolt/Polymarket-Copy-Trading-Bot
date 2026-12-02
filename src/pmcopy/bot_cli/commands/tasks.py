@@ -9,6 +9,7 @@ import sys
 from typing import cast
 
 from pmcopy.config.app_config import EnvValidationError, load_config
+from pmcopy.services.accounts.multi_user_config import UserFollowConfig, load_runtime_users
 
 
 def register_tasks_command(subparsers: argparse._SubParsersAction) -> None:
@@ -36,6 +37,18 @@ async def _run_tasks_async(args: argparse.Namespace) -> int:
     except EnvValidationError as exc:
         print(f"Configuration error: {exc}", file=sys.stderr)
         return 1
+
+    follows: tuple[UserFollowConfig, ...] = ()
+    if args.tasks_action == "sync":
+        try:
+            users = load_runtime_users([trader.wallet for trader in config.copy_trading.traders], config)
+        except ValueError as exc:
+            print(f"Configuration error: {exc}", file=sys.stderr)
+            return 1
+        if not users:
+            print("No runtime users configured.", file=sys.stderr)
+            return 1
+        follows = tuple(follow for user in users for follow in user.follows.values() if follow.enabled)
 
     from pmcopy.orchestrators.copy_tasks.v1_runtime_bootstrap import sync_tasks_from_trader_configs
     from pmcopy.storage.postgres.connection import init_pool, shutdown_pool
@@ -76,6 +89,7 @@ async def _run_tasks_async(args: argparse.Namespace) -> int:
             created, updated, pruned = await sync_tasks_from_trader_configs(
                 config=config,
                 task_repository=repo,
+                contexts=follows,
                 prune_orphaned=bool(getattr(args, "prune", False)),
             )
             print(

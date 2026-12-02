@@ -127,7 +127,7 @@ class CachedCollateralBalanceReader:
         }
         self._monotonic = monotonic
         self._cache: OrderedDict[str, tuple[Decimal, float]] = OrderedDict()
-        self._inflight: dict[str, asyncio.Future[Decimal | None]] = {}
+        self._inflight: dict[str, asyncio.Task[Decimal | None]] = {}
 
     async def read(self, wallet: str) -> Decimal | None:
         """Return cached or freshly queried exact pUSD collateral for ``wallet``."""
@@ -144,29 +144,28 @@ class CachedCollateralBalanceReader:
                     return cached_balance
                 self._cache.pop(key, None)
 
-        existing = self._inflight.get(key)
-        if existing is not None:
-            return await asyncio.shield(existing)
+        task = self._inflight.get(key)
+        if task is None:
+            # Each caller may time out independently of the shared RPC read.
+            task = asyncio.create_task(self._fetch_and_cache(key))
+            self._inflight[key] = task
+            task.add_done_callback(lambda finished: self._finish_read(key, finished))
+        return await asyncio.shield(task)
 
-        loop = asyncio.get_running_loop()
-        fut: asyncio.Future[Decimal | None] = loop.create_future()
-        self._inflight[key] = fut
-        try:
-            balance = await self._fetch_with_fallback(key)
-            if balance is not None and self._ttl_seconds > 0:
-                self._cache[key] = (balance, self._monotonic() + self._ttl_seconds)
-                self._cache.move_to_end(key)
-                while len(self._cache) > self._max_entries:
-                    self._cache.popitem(last=False)
-            if not fut.done():
-                fut.set_result(balance)
-            return balance
-        except BaseException as exc:
-            if not fut.done():
-                fut.set_exception(exc)
-            raise
-        finally:
-            self._inflight.pop(key, None)
+    def _finish_read(self, key: str, task: asyncio.Task[Decimal | None]) -> None:
+        self._inflight.pop(key, None)
+        if not task.cancelled():
+            # Retrieve failures even when every caller has already cancelled.
+            task.exception()
+
+    async def _fetch_and_cache(self, key: str) -> Decimal | None:
+        balance = await self._fetch_with_fallback(key)
+        if balance is not None and self._ttl_seconds > 0:
+            self._cache[key] = (balance, self._monotonic() + self._ttl_seconds)
+            self._cache.move_to_end(key)
+            while len(self._cache) > self._max_entries:
+                self._cache.popitem(last=False)
+        return balance
 
     async def _fetch_with_fallback(self, normalized_wallet: str) -> Decimal | None:
         balance = await self._reader.collateral(normalized_wallet)

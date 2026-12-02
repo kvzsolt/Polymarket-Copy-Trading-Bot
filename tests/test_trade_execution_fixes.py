@@ -337,6 +337,33 @@ class TestBug2PortfolioBasedLeaderBalanceRpc:
         assert calls == 2
 
     @pytest.mark.asyncio
+    async def test_cancelled_warmup_keeps_shared_collateral_read_alive(self) -> None:
+        started = asyncio.Event()
+        release = asyncio.Event()
+        calls = []
+
+        class _Inner:
+            async def collateral(self, address: str) -> Decimal:
+                calls.append(address)
+                started.set()
+                await release.wait()
+                return Decimal("1000.00")
+
+        cache = CachedCollateralBalanceReader(_Inner())
+        warmup = asyncio.create_task(cache.warm([FUNDER_FROM_LOG]))
+        await started.wait()
+        snapshot = asyncio.create_task(cache.read(FUNDER_FROM_LOG))
+        await asyncio.sleep(0)  # Join the in-flight warm-up request.
+        warmup.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await warmup
+        release.set()
+
+        assert await snapshot == Decimal("1000.00")
+        assert await cache.read(FUNDER_FROM_LOG) == Decimal("1000.00")
+        assert calls == [FUNDER_FROM_LOG]
+
+    @pytest.mark.asyncio
     async def test_snapshot_provider_queries_log_funder_only_for_portfolio_sizing(self) -> None:
         queried_leaders: list[str] = []
 

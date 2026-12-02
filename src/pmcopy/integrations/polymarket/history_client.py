@@ -7,9 +7,33 @@ import aiohttp
 
 
 @dataclass(frozen=True)
-class ActivityPage:
+class HistoryPage:
     rows: list[dict[str, Any]]
     next_cursor: str | None = None
+
+
+ActivityPage = HistoryPage
+
+
+def parse_history_page(payload: object, *row_keys: str) -> HistoryPage:
+    """Read the v2 envelope or a single unpaginated list of rows."""
+    if isinstance(payload, list):
+        return HistoryPage(rows=payload)
+    if not isinstance(payload, dict):
+        return HistoryPage(rows=[])
+
+    rows = next(
+        (payload[key] for key in row_keys if isinstance(payload.get(key), list)),
+        [],
+    )
+    pagination = payload.get("pagination")
+    if not isinstance(pagination, dict) or pagination.get("has_more") is False:
+        return HistoryPage(rows=rows)
+    cursor = pagination.get("next_cursor")
+    return HistoryPage(
+        rows=rows,
+        next_cursor=(cursor.strip() or None) if isinstance(cursor, str) else None,
+    )
 
 
 def _normalize_activity_row(raw: dict[str, Any]) -> dict[str, Any]:
@@ -73,19 +97,6 @@ class PolymarketHistoryClient:
                     raise RuntimeError(f"Polymarket activity error {resp.status}: {text[:500]}")
                 payload = await resp.json()
 
-        next_cursor: str | None = None
-        if isinstance(payload, list):
-            rows = payload
-        elif isinstance(payload, dict):
-            rows = payload.get("data") or payload.get("activities") or payload.get("results") or []
-            pagination = payload.get("pagination")
-            if isinstance(pagination, dict):
-                raw_cursor = pagination.get("next_cursor")
-                if isinstance(raw_cursor, str) and raw_cursor.strip():
-                    next_cursor = raw_cursor.strip()
-        else:
-            rows = []
-        normalized = [
-            _normalize_activity_row(r) if isinstance(r, dict) else r for r in rows
-        ]
-        return ActivityPage(rows=list(normalized), next_cursor=next_cursor)
+        page = parse_history_page(payload, "data", "activities", "results")
+        normalized = [_normalize_activity_row(row) if isinstance(row, dict) else row for row in page.rows]
+        return ActivityPage(rows=normalized, next_cursor=page.next_cursor)
