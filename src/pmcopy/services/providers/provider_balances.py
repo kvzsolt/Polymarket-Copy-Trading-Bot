@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from decimal import Decimal
 import re
 import time
@@ -95,6 +97,14 @@ class ProviderBalanceReader:
             return None
 
 
+@dataclass(frozen=True, slots=True)
+class CollateralObservation:
+    """Exact collateral and when the request for that value started."""
+
+    amount: Decimal
+    requested_at: datetime
+
+
 class CachedCollateralBalanceReader:
     """Bounded TTL + singleflight RPC balance cache for low-latency leader sizing.
 
@@ -112,6 +122,7 @@ class CachedCollateralBalanceReader:
         max_entries: int = 1024,
         proxy_fallbacks: Mapping[str, str] | None = None,
         monotonic: Callable[[], float] = time.monotonic,
+        utc_now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         if ttl_seconds < 0:
             raise ValueError("ttl_seconds must be non-negative")
@@ -126,11 +137,17 @@ class CachedCollateralBalanceReader:
             if str(k).strip() and str(v).strip()
         }
         self._monotonic = monotonic
-        self._cache: OrderedDict[str, tuple[Decimal, float]] = OrderedDict()
-        self._inflight: dict[str, asyncio.Task[Decimal | None]] = {}
+        self._utc_now = utc_now
+        self._cache: OrderedDict[str, tuple[CollateralObservation, float]] = OrderedDict()
+        self._inflight: dict[str, asyncio.Task[CollateralObservation | None]] = {}
 
     async def read(self, wallet: str) -> Decimal | None:
-        """Return cached or freshly queried exact pUSD collateral for ``wallet``."""
+        """Return exact pUSD collateral for ``wallet``."""
+        observation = await self.read_observation(wallet)
+        return observation.amount if observation is not None else None
+
+    async def read_observation(self, wallet: str) -> CollateralObservation | None:
+        """Read collateral with its original request time, including on a cache hit."""
         key = str(wallet or "").strip().lower()
         if not key:
             return None
@@ -138,10 +155,10 @@ class CachedCollateralBalanceReader:
         if self._ttl_seconds > 0:
             cached = self._cache.get(key)
             if cached is not None:
-                cached_balance, expires_at = cached
+                observation, expires_at = cached
                 if now < expires_at:
                     self._cache.move_to_end(key)
-                    return cached_balance
+                    return observation
                 self._cache.pop(key, None)
 
         task = self._inflight.get(key)
@@ -152,31 +169,38 @@ class CachedCollateralBalanceReader:
             task.add_done_callback(lambda finished: self._finish_read(key, finished))
         return await asyncio.shield(task)
 
-    def _finish_read(self, key: str, task: asyncio.Task[Decimal | None]) -> None:
+    def _finish_read(
+        self, key: str, task: asyncio.Task[CollateralObservation | None],
+    ) -> None:
         self._inflight.pop(key, None)
         if not task.cancelled():
             # Retrieve failures even when every caller has already cancelled.
             task.exception()
 
-    async def _fetch_and_cache(self, key: str) -> Decimal | None:
-        balance = await self._fetch_with_fallback(key)
-        if balance is not None and self._ttl_seconds > 0:
-            self._cache[key] = (balance, self._monotonic() + self._ttl_seconds)
+    async def _fetch_and_cache(self, key: str) -> CollateralObservation | None:
+        observation = await self._fetch_with_fallback(key)
+        if observation is not None and self._ttl_seconds > 0:
+            self._cache[key] = (observation, self._monotonic() + self._ttl_seconds)
             self._cache.move_to_end(key)
             while len(self._cache) > self._max_entries:
                 self._cache.popitem(last=False)
-        return balance
+        return observation
 
-    async def _fetch_with_fallback(self, normalized_wallet: str) -> Decimal | None:
-        balance = await self._reader.collateral(normalized_wallet)
-        if balance is not None and balance > 0:
-            return balance
+    async def _query(self, wallet: str) -> CollateralObservation | None:
+        requested_at = self._utc_now()
+        amount = await self._reader.collateral(wallet)
+        return CollateralObservation(amount, requested_at) if amount is not None else None
+
+    async def _fetch_with_fallback(self, normalized_wallet: str) -> CollateralObservation | None:
+        observation = await self._query(normalized_wallet)
+        if observation is not None and observation.amount > 0:
+            return observation
         fallback = self._proxy_fallbacks.get(normalized_wallet)
         if fallback and fallback != normalized_wallet:
-            proxy_balance = await self._reader.collateral(fallback)
-            if proxy_balance is not None and (balance is None or proxy_balance > balance):
-                return proxy_balance
-        return balance
+            proxy = await self._query(fallback)
+            if proxy is not None and (observation is None or proxy.amount > observation.amount):
+                return proxy
+        return observation
 
     async def warm(self, wallets: Iterable[str]) -> None:
         """Best-effort concurrent pre-warm of tracked funder wallets at startup."""
@@ -199,5 +223,6 @@ __all__ = [
     "BalanceRpc",
     "CachedCollateralBalanceReader",
     "CollateralBalanceReader",
+    "CollateralObservation",
     "ProviderBalanceReader",
 ]

@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -364,18 +364,28 @@ class TestBug2PortfolioBasedLeaderBalanceRpc:
         assert calls == [FUNDER_FROM_LOG]
 
     @pytest.mark.asyncio
-    async def test_snapshot_provider_queries_log_funder_only_for_portfolio_sizing(self) -> None:
+    @pytest.mark.parametrize("warmed_before_fill", [False, True])
+    async def test_snapshot_provider_queries_log_funder_only_for_portfolio_sizing(
+        self, warmed_before_fill: bool
+    ) -> None:
         queried_leaders: list[str] = []
 
-        class _BalReader:
-            def __init__(self, value: Decimal, record: list[str] | None = None) -> None:
-                self._value = value
-                self._record = record
+        now = datetime(2026, 11, 19, 18, 0, 0, tzinfo=UTC)
+        request_time = now - timedelta(seconds=1) if warmed_before_fill else now + timedelta(seconds=1)
 
-            async def read(self, wallet: str) -> Decimal | None:
-                if self._record is not None:
-                    self._record.append(wallet)
-                return self._value
+        class _LeaderCollateral:
+            async def collateral(self, wallet: str) -> Decimal:
+                queried_leaders.append(wallet)
+                return Decimal("1500")
+
+        class _FollowerBalance:
+            async def read(self, wallet: str) -> Decimal:
+                return Decimal("200")
+
+        cache = CachedCollateralBalanceReader(_LeaderCollateral(), utc_now=lambda: request_time)
+        if warmed_before_fill:
+            await cache.warm([FUNDER_FROM_LOG])
+        queried_leaders.clear()
 
         class _Positions:
             async def list_open_positions(self, user_id: str):
@@ -394,10 +404,9 @@ class TestBug2PortfolioBasedLeaderBalanceRpc:
         )
         provider = TradingContextTaskSnapshotProvider(
             contexts=(ctx,),
-            balance_reader=_BalReader(Decimal("200")),
-            leader_balance_reader=_BalReader(Decimal("1500"), queried_leaders),
+            balance_reader=_FollowerBalance(),
+            leader_balance_reader=cache,
         )
-        now = datetime(2026, 11, 19, 18, 0, 0, tzinfo=UTC)
         normalizer = LeaderEventNormalizer(clock=SimpleNamespace(now=lambda: now))
         event = normalizer.normalize_raw(
             LEADER,
@@ -430,7 +439,7 @@ class TestBug2PortfolioBasedLeaderBalanceRpc:
         assert fixed_snap.leader_pusd_balance is None
         assert queried_leaders == []
 
-        # 2. Proportional with balance cap -> queries FUNDER_FROM_LOG & reconstructs pre-trade 1500 + 500 = 2000
+        # Reuse a warm pre-fill balance as-is. Add back the BUY only for a post-fill read.
         prop_task = _make_task(
             sizing=TaskSizingPolicy(
                 mode=TaskSizingMode.PROPORTIONAL,
@@ -440,8 +449,8 @@ class TestBug2PortfolioBasedLeaderBalanceRpc:
             )
         )
         prop_snap = await provider.snapshot_for(prop_task, event)
-        assert queried_leaders == [FUNDER_FROM_LOG]
-        assert prop_snap.leader_pusd_balance == Decimal("2000")
+        assert queried_leaders == ([] if warmed_before_fill else [FUNDER_FROM_LOG])
+        assert prop_snap.leader_pusd_balance == Decimal("1500" if warmed_before_fill else "2000")
 
     @pytest.mark.asyncio
     async def test_end_to_end_mined_buy_with_require_leader_balance_dispatches_and_logs(
@@ -471,6 +480,10 @@ class TestBug2PortfolioBasedLeaderBalanceRpc:
 
             async def read(self, wallet: str) -> Decimal | None:
                 return self._val
+
+        class _LeaderCollateral:
+            async def collateral(self, wallet: str) -> Decimal:
+                return Decimal("500")
 
         class _Positions:
             async def list_open_positions(self, user_id: str):
@@ -518,7 +531,9 @@ class TestBug2PortfolioBasedLeaderBalanceRpc:
             snapshot_provider=TradingContextTaskSnapshotProvider(
                 contexts=(ctx,),
                 balance_reader=_BalReader(Decimal("200")),
-                leader_balance_reader=_BalReader(Decimal("500")),
+                leader_balance_reader=CachedCollateralBalanceReader(
+                    _LeaderCollateral(), utc_now=lambda: now,
+                ),
             ),
             execution=_Exec(),
             clock=SimpleNamespace(now=lambda: now),

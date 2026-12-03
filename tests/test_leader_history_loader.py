@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import time
 from unittest.mock import AsyncMock
 
 import pytest
 
 from pmcopy.integrations.polymarket.history_client import HistoryPage
 from pmcopy.services.strategy_profile.leader_history_loader import LeaderHistoryLoader
+from pmcopy.services.strategy_profile.strategy_profiler import compute_features
 
 
 def _mk_activity_rows(n: int) -> list[dict]:
@@ -96,7 +98,8 @@ async def test_loader_passes_v2_cursors_to_all_endpoints(monkeypatch: pytest.Mon
     class _Response:
         status = 200
 
-        def __init__(self, cursor: str | None) -> None:
+        def __init__(self, path: str, cursor: str | None) -> None:
+            self.path = path
             self.cursor = cursor
 
         async def __aenter__(self):
@@ -109,8 +112,17 @@ async def test_loader_passes_v2_cursors_to_all_endpoints(monkeypatch: pytest.Mon
             return ""
 
         async def json(self) -> dict:
+            row = {"id": 1 if self.cursor is None else 2}
+            if self.path == "/positions" and self.cursor is not None:
+                row.update(
+                    closed_at=int(time.time()) - 60,
+                    realized_pnl="20",
+                    total_size="100",
+                    avg_price="0.5",
+                    current_price="0.99",
+                )
             return {
-                "data": [{"id": 1 if self.cursor is None else 2}],
+                "data": [row],
                 "pagination": {
                     "has_more": self.cursor is None,
                     "next_cursor": "page-2" if self.cursor is None else None,
@@ -131,10 +143,16 @@ async def test_loader_passes_v2_cursors_to_all_endpoints(monkeypatch: pytest.Mon
                 assert params["status"] == "CLOSED"
             cursor = params.get("cursor")
             requests.append((path, cursor))
-            return _Response(cursor)
+            return _Response(path, cursor)
 
     monkeypatch.setattr(aiohttp, "ClientSession", lambda **kwargs: _Session())
     history = await LeaderHistoryLoader(page_limit=2).load("0xabc")
 
     assert requests == [(path, cursor) for path in paths for cursor in (None, "page-2")]
-    assert history.activity == history.trades == history.closed_positions == [{"id": 1}, {"id": 2}]
+    assert history.activity == history.trades == [{"id": 1}, {"id": 2}]
+    assert [row["id"] for row in history.closed_positions] == [1, 2]
+    features = compute_features(history)
+    assert features["win_rate_7d"] == 1.0
+    assert features["roi_7d"] == pytest.approx(0.4)
+    assert features["pnl_30d_usdc"] == 20.0
+    assert features["near_max_exit_ratio"] == 1.0

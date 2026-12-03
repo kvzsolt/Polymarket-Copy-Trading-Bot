@@ -21,6 +21,17 @@ from pmcopy.integrations.polymarket.history_client import (
 )
 
 _DATA_API_BASE = "https://data-api.polymarket.com/v2"
+_CLOSED_POSITION_ALIASES = (
+    ("closed_at", "closedAt"),
+    ("realized_pnl", "realizedPnl"),
+    ("avg_price", "avgPrice"),
+    ("entry_size", "entrySize"),
+    ("total_size", "entrySize"),
+    ("totalBought", "entrySize"),
+    ("exit_avg_price", "exitAvgPrice"),
+    ("exit_price", "exitPrice"),
+    ("current_price", "curPrice"),
+)
 
 
 @dataclass(frozen=True)
@@ -74,9 +85,17 @@ class LeaderHistoryLoader:
             wallet=wallet_lower,
             activity=activity,
             trades=trades,
-            closed_positions=closed,
+            closed_positions=[self._normalize_closed_position(row) for row in closed],
             lookback_days=self._lookback_days,
         )
+
+    @staticmethod
+    def _normalize_closed_position(row: dict[str, Any]) -> dict[str, Any]:
+        normalized = dict(row)
+        for source, target in _CLOSED_POSITION_ALIASES:
+            if normalized.get(target) is None and row.get(source) is not None:
+                normalized[target] = row[source]
+        return normalized
 
     async def _fetch_all_pages(
         self,

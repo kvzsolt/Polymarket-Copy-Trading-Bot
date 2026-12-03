@@ -47,6 +47,7 @@ from pmcopy.services.execution.coordinator import (
     ExecutionIntent,
 )
 from pmcopy.services.onchain_detection.leader_sell_scope_guard import LeaderSellBuyScopeGuard
+from pmcopy.services.providers.provider_balances import CollateralObservation
 
 _ZERO = Decimal("0")
 
@@ -77,6 +78,14 @@ class FollowerBalanceReader(Protocol):
     async def read(self, wallet: str) -> Decimal | None:
         """Return available pUSD collateral or ``None`` on failure."""
 
+        ...
+
+
+class LeaderBalanceReader(Protocol):
+    """Read leader collateral with its original request time."""
+
+    async def read_observation(self, wallet: str) -> CollateralObservation | None:
+        """Return the observed collateral or ``None`` on failure."""
         ...
 
 
@@ -542,7 +551,7 @@ class TradingContextTaskSnapshotProvider:
         contexts: Iterable[object],
         balance_reader: FollowerBalanceReader,
         risk_lots: RiskLotService | None = None,
-        leader_balance_reader: FollowerBalanceReader | None = None,
+        leader_balance_reader: LeaderBalanceReader | None = None,
         reconstruct_pre_trade_leader_balance: bool = True,
     ) -> None:
         self._contexts = _TaskContextRegistry(contexts)
@@ -592,17 +601,17 @@ class TradingContextTaskSnapshotProvider:
         )
         leader_funder = str(event.leader_funder_wallet or event.trade.leader_wallet or "").strip()
 
-        async def _read_leader_balance() -> Decimal | None:
+        async def _read_leader_balance() -> CollateralObservation | None:
             if not need_leader_balance or self._leader_balance_reader is None or not leader_funder:
                 return None
-            return await self._leader_balance_reader.read(leader_funder)
+            return await self._leader_balance_reader.read_observation(leader_funder)
 
         async def _read_open_lots() -> tuple[Any, ...]:
             if event.trade.side is not TradeSide.SELL or self._risk_lots is None:
                 return ()
             return tuple(await self._risk_lots.list_open(user_id))
 
-        balance, positions, raw_reserved, rpc_leader_balance, open_lots = await asyncio.gather(
+        balance, positions, raw_reserved, leader_observation, open_lots = await asyncio.gather(
             self._balance_reader.read(wallet),
             positions_repo.list_open_positions(user_id),
             reservations.sum_active_quote_for_user(user_id),
@@ -657,16 +666,15 @@ class TradingContextTaskSnapshotProvider:
             sell_shares = None
         reserved = Decimal(str(raw_reserved))
         resolved_leader_balance: Decimal | None = None
-        if rpc_leader_balance is not None:
-            raw_leader_bal = Decimal(str(rpc_leader_balance))
+        if leader_observation is not None:
+            resolved_leader_balance = leader_observation.amount
+            fill_time = event.trade.venue_timestamp or event.trade.detected_at
             if (
                 self._reconstruct_pre_trade_leader_balance
-                and event.trade.side is TradeSide.BUY
                 and event.trade.finality is DetectionFinality.CONFIRMED
+                and leader_observation.requested_at > fill_time
             ):
-                resolved_leader_balance = raw_leader_bal + event.trade.notional
-            else:
-                resolved_leader_balance = raw_leader_bal
+                resolved_leader_balance += event.trade.notional
         return FollowerTaskSnapshot(
             follower_pusd_balance=Decimal(str(balance)),
             follower_reserved_notional=reserved,
@@ -871,6 +879,7 @@ __all__ = [
     "CopyTaskWorkerPort",
     "DeferredCopyTaskEventHandler",
     "FollowerBalanceReader",
+    "LeaderBalanceReader",
     "LeaderEventNormalizer",
     "SystemClock",
     "TaskExecutionUnavailable",
