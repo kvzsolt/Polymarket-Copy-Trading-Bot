@@ -95,6 +95,8 @@ Paper mode uses **real live Polymarket orderbooks and real on-chain leader trade
 
 #### 1. Install
 
+For a native run, use Python 3.13. If Docker Compose will also run the bot, skip to configuration.
+
 ```bash
 # Recommended: uv
 uv venv --python 3.13
@@ -111,8 +113,12 @@ uv sync --frozen --extra dev
 Never commit credentials into YAML files. Keep all secrets in a mode-`0600` `secrets.env` file in your deployment root (`PMCOPY_DEPLOYMENT_ROOT` if set, otherwise the current working directory):
 
 ```bash
-cp secrets.env.example secrets.env && chmod 600 secrets.env
-cp db.env.example db.env           && chmod 600 db.env   # only needed if running Postgres via Docker Compose
+test -e secrets.env || cp secrets.env.example secrets.env
+chmod 600 secrets.env
+
+# Also needed when running PostgreSQL in Docker Compose
+test -e db.env || cp db.env.example db.env
+chmod 600 db.env
 ```
 
 Edit `secrets.env` (only `PMCOPY__*` nested keys and `PMCOPY_ENVIRONMENT` are read):
@@ -132,29 +138,85 @@ PMCOPY__WALLET__FUNDER_ADDRESS=0xYourPublicDepositWalletAddress
 PMCOPY__DETECTION__MODE=on_chain_logs_only
 ```
 
+Use `localhost` in the DSN when the bot runs on the host. Use `postgres` on
+port `5432` when both services run in Compose. Percent-encode reserved
+characters in the DSN password. For Compose PostgreSQL, put the same password
+in its original, unencoded form in `db.env` as `POSTGRES_PASSWORD`.
+
 #### 3. Add One or More Leaders / Copy Tasks
 
 Create one YAML file per followed leader under `src/pmcopy/config/traders/<name>.yml` (see [How to Add a Copy Task](#how-to-add-a-copy-task) below), or run with `--auto-trader` when Falcon discovery (`PMCOPY__DISCOVERY__API__TOKEN`) is configured.
 
-#### 4. Validate, Sync Tasks, Run Doctor, & Launch
+#### 4. Set Up PostgreSQL
+
+If the database in `PMCOPY__DATABASE__DSN` already exists, verify that the
+configured role can connect and manage the bot's schema.
+
+For native PostgreSQL 16, start the service for your OS. On Linux with
+systemd, use `sudo systemctl start postgresql` and open the administrator
+prompt with `sudo -u postgres psql -d postgres`. Check for the example role
+and database, substituting the names in your DSN.
+
+```sql
+\du bot
+\l polymarket_copytrading_python
+```
+
+If the role is missing, run `CREATE ROLE bot LOGIN;`, then use
+`\password bot` to set the DSN password. If the database is missing, run
+`CREATE DATABASE polymarket_copytrading_python OWNER bot;` and exit with
+`\q`. Verify the login from your shell.
 
 ```bash
-# 1. Validate every YAML file, trader copy-task schema, bounds, and secret hygiene
+psql -h localhost -p 5432 -U bot -d polymarket_copytrading_python -W \
+  -c 'SELECT current_database(), current_user;'
+```
+
+For the Compose PostgreSQL service, run the following from the repository
+root. A fresh volume initializes the default role and database from
+`docker-compose.yml` and the password in `db.env`. An existing volume keeps
+its current databases and passwords.
+
+```bash
+docker compose up -d --wait postgres
+```
+
+#### 5. Start the Bot
+
+Run `pmcopy trading status` before `doctor` on a new database so the schema
+migrations are applied. A fresh database starts with live order submission
+paused.
+
+**Run the bot on the host**
+
+```bash
+source .venv/bin/activate
 pmcopy config validate
-
-# 2. Inspect the resolved effective config (secrets automatically redacted)
-pmcopy config print
-
-# 3. Sync trader YAML configs into PostgreSQL (and prune tasks whose YAMLs were removed)
-pmcopy tasks sync --prune
-pmcopy tasks list
-
-# 4. Run connectivity & readiness checks for paper mode
+pmcopy trading status
 pmcopy doctor --paper
-
-# 5. Start the copy-trading runtime (paper mode by default)
 pmcopy run
 ```
+
+To apply trader YAML changes before starting, run `pmcopy tasks sync` after
+the migrations. See [copy-task sync and pruning](#important-copy-task-lifecycle-notes)
+for updating or removing existing tasks.
+
+**Run both services in Docker Compose**
+
+With the DSN host set to `postgres` and PostgreSQL healthy, run the following
+from the repository root.
+
+```bash
+docker compose build bot
+docker compose run --rm --no-deps bot config validate
+docker compose run --rm --no-deps bot trading status
+docker compose run --rm --no-deps bot doctor --paper
+docker compose up -d bot
+docker compose logs -f bot
+```
+
+With metrics enabled, check `http://127.0.0.1:9102/health/ready` from another
+terminal. An HTTP 503 response lists any failing readiness checks.
 
 ---
 
