@@ -28,6 +28,18 @@ If you enjoy `chmod 600 secrets.env`, reading structured JSONL logs at 2 AM, and
 
 ---
 
+## All Known Bugs Fixed & Low-Latency Architecture Upgrade
+
+**Every previously reported execution-blocking bug has been diagnosed, fixed, and regression-tested.** If you ever watched the bot log `detection_signal | source=on_chain_logs_only` and sit silently without submitting orders, those root causes are gone for good:
+
+1. **Zero-Latency On-Chain Block Timestamps (`signal_age_unknown` fixed)** — `AlchemyDetectionRuntime` extracts the immutable chain `blockTimestamp` directly from Alchemy `OrderFilled` logs (**0 ms fast path**), falling back to a singleflight-coalesced, LRU-cached `RpcBlockTimestampReader` (`eth_getBlockByHash`) executed concurrently with `condition_id` lookup.
+2. **Fail-Closed Leader Balance via Direct Polygon RPC (`leader_pusd_balance_required` fixed)** — `require_leader_balance: true` remains enforced. On each leader `BUY` fill, the leader's Polygon funder wallet is extracted directly from the `OrderFilled` log (`maker` / `token_holder_wallet`) and queried over a persistent async HTTP/2 pool (`ProviderBalanceReader` + bounded LRU/TTL/singleflight `CachedCollateralBalanceReader`) **only when the task uses portfolio/balance-based sizing** (`proportional`/`adaptive`/`tiered` with `proportional_balance_cap_enabled: true`, `balance_weighted`, or `portfolio_weighted`). For confirmed mined BUYs, pre-trade collateral is reconstructed as `rpc_balance + trade_notional`. Non-portfolio modes (`fixed`, `exact_mirror`, or uncapped modes) incur **zero** leader-balance RPC overhead.
+3. **Visible Copy-Task Skip Diagnostics & Clean YAML-to-Postgres Sync** — `CopyTaskEventProcessor`, `worker.py`, and `account_dispatch.py` now log structured `copy_task_skipped` and `copy_task_dispatched` events straight to the console and `log/PolymarketCopyTradingBot.jsonl` (no more invisible skips). New `pmcopy tasks list` and `pmcopy tasks sync [--prune]` commands push YAML changes into PostgreSQL and soft-delete orphaned tasks whose YAML files were removed.
+4. **Low-Latency Hot Path** — Cached `eth_getCode` verification (halving RPC round-trips per balance check), write-through TTL + singleflight `CachedCopyTaskReader`, concurrent `asyncio.gather` follower/leader snapshot fetches, speculative task-budget pre-fetch, and bounded startup leader-balance warm-up.
+5. **Spotless OOP / SOLID Codebase Refactor** — Unified all orchestrators under `src/pmcopy/orchestrators/`, eliminated every legacy `camelCase` module filename (100% strict `snake_case`), dissolved duplicate package roots (`orchestration/`, `ports/`, `models/`), organized every loose module into cohesive subsystem packages, and split multi-thousand-line god modules into clean, single-responsibility collaborators pinned by AST architecture tests.
+
+---
+
 ## Everything This Engine Actually Does (Zero Vaporware)
 
 Every feature listed below is wired, tested, and shipping inside `src/pmcopy/`:
@@ -45,7 +57,8 @@ Most toy copy bots buy happily and leave you holding the bag when the leader sca
 
 ### 3. Seven Polymorphic BUY Sizing Modes & Exact `Decimal` Math
 Zero `float` drift anywhere on the money path—every price, share, tick, and USDC cap is `Decimal` end-to-end:
-- **Sizing Strategies** — `fixed`, `exact_mirror`, `proportional`, `adaptive`, `tiered` (step-threshold multipliers), `balance_weighted`, and `portfolio_weighted` (`copy_sizing_v5`), plus classic range-tiered pipeline sizing (`copyStrategy`).
+- **Sizing Strategies** — `fixed`, `exact_mirror`, `proportional`, `adaptive`, `tiered` (step-threshold multipliers), `balance_weighted`, and `portfolio_weighted` (`services/copy_sizing_v5/`), plus classic range-tiered pipeline sizing (`services/trading/copy_strategy.py`).
+- **Scoped Leader-Balance RPC Lookup** — When portfolio/balance-based sizing is enabled (`proportional`/`adaptive`/`tiered` with `proportional_balance_cap_enabled: true`, `balance_weighted`, or `portfolio_weighted`), `pmcopy` extracts the leader's Polygon funder wallet directly from the on-chain `OrderFilled` log and fetches their `pUSD` collateral via cached, singleflight async HTTP/2 RPC—keeping `require_leader_balance: true` fail-closed while adding zero RPC overhead to `fixed` or `exact_mirror` tasks.
 - **Arbitrary Tick Precision** — Native support for `0.01`, `0.005`, `0.0025`, and `0.001` Polymarket ticks (`domain/price_bound.py`) with conservative `BUY` ceiling / `SELL` floor snapping. Missing `tick_size`, `min_order_size`, or `neg_risk` fails closed—no silent `0.01` fallback exists anywhere.
 
 ### 4. Multi-Layer Risk & Market-Quality Firewall
@@ -123,19 +136,23 @@ PMCOPY__DETECTION__MODE=on_chain_logs_only
 
 Create one YAML file per followed leader under `src/pmcopy/config/traders/<name>.yml` (see [How to Add a Copy Task](#how-to-add-a-copy-task) below), or run with `--auto-trader` when Falcon discovery (`PMCOPY__DISCOVERY__API__TOKEN`) is configured.
 
-#### 4. Validate, Run Doctor, & Launch
+#### 4. Validate, Sync Tasks, Run Doctor, & Launch
 
 ```bash
-# Validate every YAML file, trader copy-task schema, bounds, and secret hygiene
+# 1. Validate every YAML file, trader copy-task schema, bounds, and secret hygiene
 pmcopy config validate
 
-# Inspect the resolved effective config (secrets automatically redacted)
+# 2. Inspect the resolved effective config (secrets automatically redacted)
 pmcopy config print
 
-# Run connectivity & readiness checks for paper mode
+# 3. Sync trader YAML configs into PostgreSQL (and prune tasks whose YAMLs were removed)
+pmcopy tasks sync --prune
+pmcopy tasks list
+
+# 4. Run connectivity & readiness checks for paper mode
 pmcopy doctor --paper
 
-# Start the copy-trading runtime (paper mode by default)
+# 5. Start the copy-trading runtime (paper mode by default)
 pmcopy run
 ```
 
@@ -225,9 +242,9 @@ task:
     enabled: true
     min_price: 0.20                        # [0, 1] reject BUY signals below this leader fill price
     max_price: 0.90                        # [0, 1] reject BUY signals above this leader fill price
-    offset_mode: fixed                     # disabled | fixed | percentage
+    offset_mode: percentage                # disabled | fixed | percentage (keep aligned with max_slippage_percent)
     offset_direction: above                # above | below (direction of limit offset from leader price)
-    offset: 0.04                           # price offset (<= 1.0 when fixed; % when percentage)
+    offset: 8                              # % when percentage (<= 1.0 when fixed); avoid fixed < slippage on high prices
     max_slippage_percent: 8                # max execution slippage (%) for FAK order limit
 
   # 4. Reaction rules (how leader events map to follower actions)
@@ -279,10 +296,12 @@ task:
     strict_exact_mirror: true              # exact_mirror mode: true rejects if full mirror cannot fit; false clamps
 ```
 
-#### Step 3 — Validate and Start
+#### Step 3 — Validate, Sync to PostgreSQL, and Start
 
 ```bash
 pmcopy config validate
+pmcopy tasks sync --prune    # upsert active trader YAMLs into Postgres & retire deleted YAMLs
+pmcopy tasks list            # verify active task versions, offsets, and sizing modes
 pmcopy run
 ```
 
@@ -295,9 +314,11 @@ v1_copy_task_runtime | status=started active_tasks=1 ...
 
 #### Important Copy-Task Lifecycle Notes
 
-- **Startup seeding is insert-only (`already_exists`):** File-defined tasks in `traders/*.yml` seed PostgreSQL once per `task_id`. If `task_id` already exists in the `copy_tasks` table, startup logs `v1_copy_task_seed | task_id=<id> status=already_exists` and preserves the existing persisted configuration. To seed a revised task policy from YAML without editing SQL, assign a new `name:` slug (and disable or retire the old one).
+- **Startup seeding vs. explicit sync (`pmcopy tasks sync`):** On normal boot, `pmcopy run` inserts newly added trader YAMLs (`status=created`) and leaves already-persisted DB rows untouched (`status=already_exists`) so runtime edits are never silently clobbered. Whenever you edit an existing `src/pmcopy/config/traders/*.yml` or remove a trader YAML, run **`pmcopy tasks sync --prune`** to push the updated strategy into PostgreSQL (`version` increments atomically) and soft-delete orphaned DB tasks that no longer have a YAML file.
+- **Aligning `offset_mode` with `max_slippage_percent`:** If `offset_mode: fixed` uses a small offset (e.g. `0.04`) while `max_slippage_percent: 8`, trades above `$0.50` will fail the offset ceiling (`price_limit_exceeds_offset`) because `8%` of `$0.70` is `$0.056 > $0.04`. Prefer `offset_mode: percentage` with `offset` matching `max_slippage_percent` (e.g. `8` and `8`) for consistent execution across all probabilities.
+- **Portfolio-based sizing & leader RPC balances:** When `proportional_balance_cap_enabled: true` (for `proportional`/`adaptive`/`tiered`) or when using `balance_weighted`/`portfolio_weighted`, `pmcopy` automatically resolves the leader's Polygon `pUSD` balance straight from the `OrderFilled` log funder wallet via cached HTTP/2 RPC and reconstructs pre-trade collateral for confirmed BUYs. Keep `require_leader_balance: true` enabled—if RPC fails, entries fail closed instead of guessing. Non-portfolio modes (`fixed`, `exact_mirror`, or uncapped modes) skip leader balance RPC entirely for minimal latency.
 - **Multi-copier task IDs:** When multiple follower accounts follow the same trader file, each follower automatically receives an isolated task ID of the form `<name>-<follower_account_lowercase>`.
-- **Pausing a leader:** Set `enabled: false` in the trader file to pause new task seeding / monitoring without erasing historical orders or PnL.
+- **Pausing a leader:** Set `enabled: false` in the trader file and run `pmcopy tasks sync` to pause new executions without erasing historical orders or PnL.
 - **Sizing mode agreement:** `task.sizing_mode` and `task.sizing.mode` must match (or omit one so the loader derives it). Supported modes: `fixed`, `exact_mirror`, `proportional`, `balance_weighted`, `portfolio_weighted`, `adaptive`, `tiered`.
 
 ---
@@ -929,6 +950,7 @@ Every operator action happens locally via `pmcopy` (or `python -m pmcopy` / `doc
 | `pmcopy doctor (--paper \| --live)` | Verify DB migrations, RPC/WSS connectivity, CCXT venue compatibility, wallet readiness, and config invariants. |
 | `pmcopy status` | Display current runtime, account lease, and ledger summary. |
 | `pmcopy config print \| validate \| explain` | Print resolved config (secrets redacted), validate fail-closed rules, or explain any config key. |
+| `pmcopy tasks list \| sync [--prune]` | Inspect persisted PostgreSQL `copy_tasks`, sync edits from `config/traders/*.yml` into DB, and optionally soft-delete orphaned tasks (`--prune`). |
 | `pmcopy orders pending \| reconcile` | Inspect non-terminal orders or trigger reconciliation of unconfirmed orders. |
 | `pmcopy positions [--user-id ID] [--json]` | List open follower positions and cost basis. |
 | `pmcopy reconcile [--dry-run] [--user-id ID]` | Reconcile `submitted_unconfirmed` orders against venue order/fill history. |
@@ -942,17 +964,53 @@ Every operator action happens locally via `pmcopy` (or `python -m pmcopy` / `doc
 | `pmcopy profile-leader --wallet 0x... [--lookback-days N] [--output PATH]` | Profile a leader wallet's trading behavior and emit a structured JSON strategy profile. |
 | `pmcopy history-import --plan PATH [--journal PATH] [--execute-read-only]` | Preview or collect reviewed historical protocol evidence. |
 
-### Observability & Logs
+### Observability, Logs & Troubleshooting
 - **Loopback Health & Metrics** — Bound locally (`127.0.0.1:9102` by default) exposing `/health`, `/health/ready`, and Prometheus `/metrics`.
 - **Structured Redacted Logs** — Written to `<deployment-root>/log/PolymarketCopyTradingBot.jsonl`; private keys, DSN passwords, relayer secrets, and WSS tokens are automatically scrubbed across all log sinks.
+- **Inspecting Live Copy Decisions & Skips** — Every detected signal flows through structured log events you can grep immediately:
+  ```bash
+  # Watch real-time detections, copy-task skips (with exact reason codes), and order dispatches
+  tail -f log/PolymarketCopyTradingBot.jsonl | grep -E "detection_signal|copy_task_skipped|copy_task_dispatched|order_submitted|fill_observed"
+  ```
+  Common intentional guard skip reasons: `price_out_of_bounds` (leader fill outside `[min_price, max_price]`), `below_buy_min_amount` (sized USDC below `buy_min_amount`), `spend_cap_exceeded` (task total/daily/market budget reached), `market_filter_rejected`, `reentry_locked`, or `price_limit_exceeds_offset`.
+
+---
+
+## Codebase Architecture (OOP / SOLID, 100% `snake_case`)
+
+`src/pmcopy/` is organized into strict, acyclic subsystem packages (zero loose files, zero `camelCase` module names):
+
+```text
+src/pmcopy/
+├── domain/          # Pure immutable domain models, exact Decimal math, price bounds, sizing rules (inward-only)
+├── interfaces/      # Venue-neutral ports & repository Protocols
+├── application/     # TradingContext, runtime state, copy-trade identity & confirmed-signal adapters
+├── adapters/        # polygon/ (Alchemy WSS, block timestamps), persistence/, time/ (monotonic/receipt clocks)
+├── clients/         # network/ (async HTTP/2, RPC fallback), ws/ (Market, User, Alchemy multiplex WebSockets)
+├── integrations/    # polymarket/ (CCXT prediction client/gateway, Data API, relayer), falcon/ (Wallet360)
+├── cache/           # Bounded MarketStateStore & lifecycle/staleness snapshots
+├── storage/         # postgres/ (asyncpg repos, migrations, copy-task/budget/risk-lot repos), local/ (SQLite)
+├── services/        # Cohesive domain services:
+│   ├── accounts/    ├── accounting/  ├── compliance/     ├── copy_sizing_v5/  ├── copy_tasks/
+│   ├── discovery/   ├── evidence/    ├── execution/      ├── market_data/     ├── observability/
+│   ├── onchain_detection/  ├── positions/  ├── providers/  ├── risk/  ├── strategy_profile/
+│   ├── telemetry/   └── trading/
+├── orchestrators/   # Unified runtime orchestration:
+│   ├── app/         ├── bootstrap/   ├── copy_tasks/     ├── detection/       ├── discovery/
+│   ├── evidence/    ├── lifecycle/   ├── pipeline/       ├── settlement/      └── streaming/
+├── config/          # Strict Pydantic YAML schemas, layered loader, validators, & packaged service YAMLs
+├── bot_cli/         # Operator CLI (`pmcopy run | doctor | tasks | trading | reconcile | drift | redeem | ...`)
+├── telemetry_ui/    # Local operator telemetry UI helpers
+└── utils/           # Secret redaction, structured Rich/JSONL logging (`utils/logging/`), wallet & HTTP helpers
+```
 
 ---
 
 ## Development, Testing & Wheel Verification
 
 ```bash
-# Default fast unit suite (~5,200+ tests)
-.venv/bin/python -m pytest -q
+# Default fast unit suite (~5,400+ tests)
+.venv/bin/python -m pytest -m "not integration and not release_gate" -q
 
 # Core business-logic statement coverage gate (>= 60% floor)
 .venv/bin/python -m coverage erase
@@ -965,7 +1023,10 @@ Every operator action happens locally via `pmcopy` (or `python -m pmcopy` / `doc
 # Live PostgreSQL 16 integration suite (uses one shared container)
 .venv/bin/python -m pytest -m integration -q
 
-# Hermetic wheel + sdist build & fresh-venv smoke battery
+# Lint, security scan, type-debt ratchet, and hermetic wheel verification
+ruff check .
+bandit -r src/pmcopy -ll --skip B101,B311,B608,B108,B310
+python scripts/check_mypy_ratchet.py
 .venv/bin/python scripts/verify_package.py
 ```
 

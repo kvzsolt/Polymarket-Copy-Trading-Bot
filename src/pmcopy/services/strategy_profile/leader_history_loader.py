@@ -1,35 +1,37 @@
-"""Fresh Polymarket Data API fetch for the strategy profiler (PR3).
+"""Fetch strategy-profiling history from the public Polymarket v2 Data API.
 
-Fetches a leader's recent on-chain activity, trades, and closed positions
-directly from the public Polymarket Data API
-(``https://data-api.polymarket.com``) — no DB dependency, no reuse of the
-discovery backfill stack (per the PR3 design decision). The loader returns an
-in-memory :class:`LoadedHistory` consumed by
-:mod:`services.strategy_profile.strategy_profiler`.
-
-Endpoints used (verified via Firecrawl against
-https://docs.polymarket.com/market-data/overview):
-  * ``GET /activity?user={address}&type=TRADE&limit=&offset=&start=&end=``
-  * ``GET /trades?user={address}&limit=&offset=``
-  * ``GET /closed-positions?user={address}&limit=&offset=``
-
-All endpoints are public (no auth). Pagination via ``limit``/``offset``. The
-walk is bounded by ``POLYMARKET_HISTORY_LOOKBACK_DAYS`` /
-``POLYMARKET_ACTIVITY_MAX_OFFSET`` (already typed in AppConfig) so a very
-active wallet does not explode the fetch.
+Walk activity, trades, and closed positions with the API's cursor. Bound the
+activity by the configured lookback and each walk by the existing page budget.
 """
 
 from __future__ import annotations
 
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any
 
 import aiohttp
 
-from pmcopy.integrations.polymarket.history_client import PolymarketHistoryClient
+from pmcopy.integrations.polymarket.history_client import (
+    HistoryPage,
+    PolymarketHistoryClient,
+    parse_history_page,
+)
 
-_DATA_API_BASE = "https://data-api.polymarket.com"
+_DATA_API_BASE = "https://data-api.polymarket.com/v2"
+_CLOSED_POSITION_ALIASES = (
+    ("closed_at", "closedAt"),
+    ("realized_pnl", "realizedPnl"),
+    ("avg_price", "avgPrice"),
+    ("entry_size", "entrySize"),
+    ("total_size", "entrySize"),
+    ("totalBought", "entrySize"),
+    ("exit_avg_price", "exitAvgPrice"),
+    ("exit_price", "exitPrice"),
+    ("current_price", "curPrice"),
+)
 
 
 @dataclass(frozen=True)
@@ -69,101 +71,61 @@ class LeaderHistoryLoader:
         now_ms = int(time.time() * 1000)
         start_ms = now_ms - self._lookback_days * 86_400_000
 
-        activity = await self._fetch_all_pages(
-            self._fetch_activity_page, wallet_lower, start_ts=start_ms
-        )
-        trades = await self._fetch_all_pages(self._fetch_trades_page, wallet_lower)
-        closed = await self._fetch_all_pages(self._fetch_closed_positions_page, wallet_lower)
+        activity = await self._fetch_all_pages(partial(
+            self._activity_client.fetch_activity_page,
+            wallet=wallet_lower, start_ts=start_ms, limit=self._page_limit,
+        ))
+        params = {"user": wallet_lower, "limit": str(self._page_limit)}
+        trades = await self._fetch_all_pages(partial(self._fetch_json_page, "/trades", params))
+        closed = await self._fetch_all_pages(partial(
+            self._fetch_json_page, "/positions", {**params, "status": "CLOSED"},
+        ))
 
         return LoadedHistory(
             wallet=wallet_lower,
             activity=activity,
             trades=trades,
-            closed_positions=closed,
+            closed_positions=[self._normalize_closed_position(row) for row in closed],
             lookback_days=self._lookback_days,
         )
 
+    @staticmethod
+    def _normalize_closed_position(row: dict[str, Any]) -> dict[str, Any]:
+        normalized = dict(row)
+        for source, target in _CLOSED_POSITION_ALIASES:
+            if normalized.get(target) is None and row.get(source) is not None:
+                normalized[target] = row[source]
+        return normalized
+
     async def _fetch_all_pages(
         self,
-        fetcher,
-        wallet: str,
-        *,
-        start_ts: int | None = None,
+        fetcher: Callable[..., Awaitable[HistoryPage]],
     ) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
-        offset = 0
-        while offset <= self._max_offset:
-            page = await fetcher(wallet=wallet, offset=offset, start_ts=start_ts)
-            if not page:
+        cursor: str | None = None
+        seen_cursors: set[str] = set()
+        for _ in range(1 + self._max_offset // self._page_limit):
+            page = await fetcher(cursor=cursor)
+            rows.extend(page.rows)
+            cursor = page.next_cursor
+            if cursor is None or cursor in seen_cursors:
                 break
-            rows.extend(page)
-            if len(page) < self._page_limit:
-                break
-            offset += self._page_limit
+            seen_cursors.add(cursor)
         return rows
 
-    async def _fetch_activity_page(
-        self,
-        *,
-        wallet: str,
-        offset: int,
-        start_ts: int | None,
-    ) -> list[dict[str, Any]]:
-        page = await self._activity_client.fetch_activity_page(
-            wallet=wallet,
-            start_ts=start_ts,
-            offset=offset,
-            limit=self._page_limit,
-        )
-        return list(page.rows)
-
-    async def _fetch_trades_page(
-        self,
-        *,
-        wallet: str,
-        offset: int,
-        start_ts: int | None,
-    ) -> list[dict[str, Any]]:
-        params: dict[str, str] = {
-            "user": wallet,
-            "limit": str(self._page_limit),
-            "offset": str(offset),
-        }
-        _ = start_ts  # /trades does not support start/end in the same way
-        return await self._fetch_json_list("/trades", params)
-
-    async def _fetch_closed_positions_page(
-        self,
-        *,
-        wallet: str,
-        offset: int,
-        start_ts: int | None,
-    ) -> list[dict[str, Any]]:
-        params: dict[str, str] = {
-            "user": wallet,
-            "limit": str(self._page_limit),
-            "offset": str(offset),
-        }
-        _ = start_ts
-        return await self._fetch_json_list("/closed-positions", params)
-
-    async def _fetch_json_list(self, path: str, params: dict[str, str]) -> list[dict[str, Any]]:
+    async def _fetch_json_page(
+        self, path: str, params: dict[str, str], *, cursor: str | None = None,
+    ) -> HistoryPage:
+        wire_params = {**params, "cursor": cursor} if cursor is not None else params
         url = f"{_DATA_API_BASE}{path}"
         timeout = aiohttp.ClientTimeout(total=self._timeout_seconds)
         try:
             async with aiohttp.ClientSession(timeout=timeout) as session:
-                async with session.get(url, params=params) as resp:
+                async with session.get(url, params=wire_params) as resp:
                     if resp.status >= 400:
-                        return []
+                        return HistoryPage(rows=[])
                     payload = await resp.json()
         except (aiohttp.ClientError, TimeoutError):
-            return []
+            return HistoryPage(rows=[])
 
-        if isinstance(payload, list):
-            return list(payload)
-        if isinstance(payload, dict):
-            for key in ("data", "trades", "positions", "results"):
-                value = payload.get(key)
-                if isinstance(value, list):
-                    return list(value)
-        return []
+        return parse_history_page(payload, "data", "trades", "positions", "results")

@@ -11,7 +11,7 @@ import yaml
 
 from pmcopy.config.app_config import AppConfig, CopyTradingConfig, EnvValidationError, load_config
 from pmcopy.config.trader_config import TraderConfig
-from pmcopy.orchestrators.v1_runtime_bootstrap import _seed_tasks_from_trader_configs
+from pmcopy.orchestrators.copy_tasks.v1_runtime_bootstrap import _seed_tasks_from_trader_configs
 
 WALLET = "0x" + "a" * 40
 WALLET_B = "0x" + "b" * 40
@@ -168,3 +168,72 @@ def test_trader_task_is_seedable_into_a_copy_task() -> None:
         assert task.sizing.percentage == 7
 
     asyncio.run(scenario())
+
+
+@pytest.mark.asyncio
+async def test_tasks_sync_prune_preserves_startup_copier_task_ids(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import argparse
+    from unittest.mock import AsyncMock
+
+    from pmcopy.bot_cli.commands import tasks as tasks_command
+    from pmcopy.services.accounts.multi_user_config import load_runtime_users
+    from pmcopy.storage.postgres import connection, copy_task_repository
+
+    config_dir = _tree(tmp_path, {"traders/steady.yml": {"wallet": WALLET, "task": {}}})
+    roster = tmp_path / "copiers.yml"
+    roster.write_text(
+        yaml.safe_dump({
+            "schema_version": 2,
+            "copiers": [
+                {
+                    "id": account,
+                    "enabled": True,
+                    "mode": "paper",
+                    "wallet": {"funder_address_env": f"{account.upper()}_FUNDER"},
+                    "limits": {"max_order_quote": "5", "max_open_exposure_quote": "50"},
+                    "follows": [{
+                        "leader_address": WALLET,
+                        "enabled": True,
+                        "sizing": {"mode": "fixed", "quote_amount": "2"},
+                    }],
+                }
+                for account in ("alice", "bob")
+            ],
+        }),
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("ALICE_FUNDER", "0x" + "c" * 40)
+    monkeypatch.setenv("BOB_FUNDER", "0x" + "d" * 40)
+    config = load_config(
+        {**_overrides(), "app": {"copiers_config_file": str(roster)}},
+        config_dir=config_dir,
+    )
+    repo = _SeedRepository()
+
+    async def save(task, *, expected_version):
+        assert repo.tasks[task.task_id].version == expected_version
+        repo.tasks[task.task_id] = task
+
+    async def list_active():
+        return list(repo.tasks.values())
+
+    monkeypatch.setattr(tasks_command, "load_config", lambda: config)
+    monkeypatch.setattr(connection, "init_pool", AsyncMock())
+    monkeypatch.setattr(connection, "shutdown_pool", AsyncMock())
+    monkeypatch.setattr(copy_task_repository, "PostgresCopyTaskRepository", lambda pool: repo)
+    monkeypatch.setattr(repo, "save", save, raising=False)
+    monkeypatch.setattr(repo, "list_active", list_active, raising=False)
+    users = load_runtime_users([WALLET], config)
+    await _seed_tasks_from_trader_configs(
+        config=config, task_repository=repo, contexts=[user.follows[WALLET] for user in users]
+    )
+
+    assert await tasks_command._run_tasks_async(argparse.Namespace(tasks_action="sync", prune=True)) == 0
+    assert {task_id: task.follower_account for task_id, task in repo.tasks.items()} == {
+        "steady-alice": "alice",
+        "steady-bob": "bob",
+    }
+    assert all(task.version == 2 and task.status.value == "active" for task in repo.tasks.values())

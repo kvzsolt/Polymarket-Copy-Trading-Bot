@@ -35,13 +35,13 @@ Exit code 0 = every proof green.
 from __future__ import annotations
 
 import argparse
-from importlib import import_module
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
 import zipfile
+from importlib import import_module
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -53,7 +53,9 @@ _WHEEL_RESOURCE_FILES = (
     "pmcopy/config/app.yml",
     "pmcopy/config/execution.yml",
     "pmcopy/config/environments/example/execution.yml",
-    "pmcopy/config/traders/anon1.yml",
+    "pmcopy/config/traders/maxent.yml",
+    "pmcopy/config/traders/melchior1248.yml",
+    "pmcopy/config/traders/protagonist.yml",
     "pmcopy/storage/postgres/migrations/20260808_01_copy_tasks_and_reentry_locks.sql",
     "pmcopy/telemetry_ui/index.html",
     "pmcopy/telemetry_ui/styles.css",
