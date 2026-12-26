@@ -45,7 +45,6 @@ use crate::detection::order_filled::{
     DetectionConfidence, LeaderSellScopeGuard, OrderFilledSignal,
 };
 use crate::detection::positions::PositionOrder;
-use crate::detection::recovery::{DetectionRecoveryCoordinator, SqliteRecoveryJournal};
 use crate::detection::sqlite_state::SqliteDetectionState;
 use crate::domain::contracts::POLYGON_CHAIN_ID;
 use crate::domain::fees::FeeReservationEngine;
@@ -543,12 +542,6 @@ impl BotRuntimeEngine {
             &sqlite_detection_path,
             50_000,
         )?));
-        let shared_recovery_coord: Option<Arc<DetectionRecoveryCoordinator>> = {
-            let recovery_path = sqlite_detection_path.with_extension("recovery.sqlite3");
-            SqliteRecoveryJournal::open(&recovery_path)
-                .ok()
-                .map(|j| Arc::new(DetectionRecoveryCoordinator::new(Arc::new(Mutex::new(j)))))
-        };
 
         let mut server_handles = Vec::new();
         let mut worker_handles = Vec::new();
@@ -1014,17 +1007,9 @@ impl BotRuntimeEngine {
             ));
         }
 
-        // 8. `onchain-detection-supervisor` (using canonical RPC/WSS keys recovery coordinator) + `copy-execution-worker`
+        // 8. `onchain-detection-supervisor` + `copy-execution-worker`
         {
             let sqlite_state = Arc::clone(&shared_sqlite_detection_state);
-            let recovery_coord = if let Some(ref shared) = shared_recovery_coord {
-                Arc::clone(shared)
-            } else {
-                let recovery_path = sqlite_detection_path.with_extension("recovery.sqlite3");
-                let recovery_journal =
-                    Arc::new(Mutex::new(SqliteRecoveryJournal::open(&recovery_path)?));
-                Arc::new(DetectionRecoveryCoordinator::new(recovery_journal))
-            };
             let sell_guard = Arc::new(LeaderSellScopeGuard::new());
 
             let det_cfg = OnchainDetectionConfig {
@@ -1057,7 +1042,6 @@ impl BotRuntimeEngine {
                     sell_guard,
                     Some((*self.pool).clone()),
                 )?
-                .with_recovery_coordinator(recovery_coord)
                 .with_flash_feed(Arc::clone(&self.policy_coordinator.flash_feed))
                 .with_positions(positions.clone())
                 .with_telemetry(Arc::clone(&self.telemetry)),

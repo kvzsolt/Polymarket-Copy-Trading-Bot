@@ -8,7 +8,6 @@ pub mod live_streams;
 pub mod order_filled;
 pub mod positions;
 pub mod providers;
-pub mod recovery;
 pub mod sqlite_state;
 
 pub use live_streams::{
@@ -16,6 +15,3 @@ pub use live_streams::{
     encode_erc1155_balance_of_calldata,
 };
 pub use order_filled::OrderFilledSignal;
-pub use recovery::{
-    DetectionRecoveryCoordinator, GapFenceRecord, RecoveryJob, SqliteRecoveryJournal,
-};

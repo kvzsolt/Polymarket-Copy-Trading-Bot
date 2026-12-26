@@ -91,7 +91,7 @@ const SETTINGS: &[Setting] = &[
     ),
     setting(
         "polymarket.rpc_url",
-        Text("https://polygon-rpc.com"),
+        Text("https://polygon-bor-rpc.publicnode.com"),
         "Polygon HTTP endpoint for balances, receipts and redemptions.",
     ),
     setting(

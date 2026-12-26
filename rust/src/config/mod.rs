@@ -706,8 +706,11 @@ pub fn derive_ws_url_from_http_rpc(http_url: &str) -> Option<String> {
     let host = parsed.host_str()?.to_ascii_lowercase();
     let is_alchemy = host.ends_with(".g.alchemy.com") || host.ends_with(".alchemy.com");
     let is_infura = host.ends_with(".infura.io");
-    let is_quicknode = host.ends_with(".quiknode.pro");
-    if !is_alchemy && !is_infura && !is_quicknode {
+    // These providers serve both protocols at the same path.
+    let is_same_path = [".quiknode.pro", ".publicnode.com", ".drpc.org"]
+        .iter()
+        .any(|domain| host.ends_with(domain));
+    if !is_alchemy && !is_infura && !is_same_path {
         return None;
     }
     let mut ws = parsed;

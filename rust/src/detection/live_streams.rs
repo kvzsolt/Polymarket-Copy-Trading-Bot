@@ -21,7 +21,7 @@ use rust_decimal::Decimal;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::postgres::PgPool;
-use tokio::sync::{Notify, mpsc, watch};
+use tokio::sync::{mpsc, watch};
 use tokio::time::timeout;
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message;
@@ -36,7 +36,6 @@ use crate::detection::order_filled::{
 };
 use crate::detection::positions::{FillRef, PositionOrder, SellHold};
 use crate::detection::providers::{ProviderRevisionLedger, plan_bounded_log_recovery};
-use crate::detection::recovery::DetectionRecoveryCoordinator;
 use crate::detection::sqlite_state::{MinedActionObservation, SqliteDetectionState};
 use crate::domain::contracts::{
     CTF_ADDRESS, CTF_EXCHANGE_V2_ADDRESS, EXCHANGE_V3_ADDRESS, NEG_RISK_EXCHANGE_V2_ADDRESS,
@@ -69,6 +68,11 @@ const MINED_TURNS: usize = 64;
 /// two seconds for a mined exit is cheaper than sizing it by the emergency fraction.
 const BLOCK_LOG_ATTEMPTS: u32 = 6;
 const BLOCK_LOG_RETRY_DELAY: Duration = Duration::from_millis(400);
+/// Reads of a leader's old balance before its current one has to do.
+const BALANCE_ATTEMPTS: u32 = 3;
+
+type PolygonStream =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 /// Undelivered signals of an earlier run are still sent this long, about as far as the default
 /// log recovery reaches back.
 const UNDELIVERED_LIMIT_MS: i64 = 4 * 60 * 60 * 1_000;
@@ -87,6 +91,11 @@ pub struct OnchainDetectionConfig {
     pub verify_erc1155_prefill: bool,
     /// Limit for one WebSocket connection attempt, TLS and upgrade included.
     pub connect_timeout: Duration,
+    pub stream_ping_interval: Duration,
+    /// A Polygon stream without any frame for this long, not even a pong, is replaced.
+    pub stream_idle_limit: Duration,
+    /// How often the logs are read again next to an open stream.
+    pub catch_up_interval: Duration,
     pub initial_backoff: Duration,
     pub max_backoff: Duration,
 }
@@ -104,6 +113,9 @@ impl Default for OnchainDetectionConfig {
             max_chunk_blocks: 250,
             verify_erc1155_prefill: true,
             connect_timeout: Duration::from_secs(10),
+            stream_ping_interval: Duration::from_secs(15),
+            stream_idle_limit: Duration::from_secs(45),
+            catch_up_interval: Duration::from_secs(60),
             initial_backoff: Duration::from_millis(250),
             max_backoff: Duration::from_secs(30),
         }
@@ -170,9 +182,6 @@ pub fn decode_erc1155_balance_shares(raw_hex: &str) -> BotResult<Decimal> {
     Ok(Decimal::from(raw_micro) / Decimal::from(MICRO_SCALE))
 }
 
-/// Callback invoked with `(provider, kind, raw_payload)` whenever an authoritative mined log or gap is observed.
-pub type DetectionEvidenceHook = Arc<dyn Fn(&str, &str, &Value) + Send + Sync>;
-
 /// A mined fill on its way to the copy worker. Dropping it after sending lets the next fill of
 /// the position pass.
 struct MinedDelivery<'a> {
@@ -194,11 +203,8 @@ pub struct OnchainDetectionSupervisor {
     revision_ledger: Arc<Mutex<ProviderRevisionLedger>>,
     pg_pool: Option<PgPool>,
     http: reqwest::Client,
-    recovery: Option<Arc<DetectionRecoveryCoordinator>>,
-    recovery_wake: Arc<Notify>,
     stream_connected: Arc<AtomicBool>,
     last_event_ms: Arc<AtomicI64>,
-    evidence_hook: Option<DetectionEvidenceHook>,
     flash_feed: Arc<FlashFeedHealth>,
     telemetry: Option<Arc<TelemetryHub>>,
     positions: PositionOrder,
@@ -237,11 +243,8 @@ impl OnchainDetectionSupervisor {
             revision_ledger: Arc::new(Mutex::new(ProviderRevisionLedger::new())),
             pg_pool,
             http,
-            recovery: None,
-            recovery_wake: Arc::new(Notify::new()),
             stream_connected: Arc::new(AtomicBool::new(false)),
             last_event_ms: Arc::new(AtomicI64::new(0)),
-            evidence_hook: None,
             flash_feed: Arc::default(),
             telemetry: None,
             positions: PositionOrder::default(),
@@ -249,17 +252,6 @@ impl OnchainDetectionSupervisor {
             turn_hasher: ahash::RandomState::new(),
             undelivered_sent: AtomicBool::new(false),
         })
-    }
-
-    /// Attach a durable `DetectionRecoveryCoordinator` and bind its operator wake notifier.
-    #[must_use]
-    pub fn with_recovery_coordinator(
-        mut self,
-        recovery: Arc<DetectionRecoveryCoordinator>,
-    ) -> Self {
-        recovery.bind_recovery_wake(Arc::clone(&self.recovery_wake));
-        self.recovery = Some(recovery);
-        self
     }
 
     /// Share the gauge that tells task policy whether Flash may rely on pending fills.
@@ -304,13 +296,6 @@ impl OnchainDetectionSupervisor {
         }
     }
 
-    /// Attach a read-only evidence observation hook (e.g. `SqliteEvidenceOutbox` bridge).
-    #[must_use]
-    pub fn with_evidence_hook(mut self, hook: DetectionEvidenceHook) -> Self {
-        self.evidence_hook = Some(hook);
-        self
-    }
-
     #[must_use]
     pub fn is_connected(&self) -> bool {
         self.stream_connected.load(Ordering::Acquire)
@@ -319,11 +304,6 @@ impl OnchainDetectionSupervisor {
     #[must_use]
     pub fn last_event_ms(&self) -> i64 {
         self.last_event_ms.load(Ordering::Acquire)
-    }
-
-    #[must_use]
-    pub fn recovery_coordinator(&self) -> Option<Arc<DetectionRecoveryCoordinator>> {
-        self.recovery.clone()
     }
 
     /// Rehydrate in-memory `LeaderSellScopeGuard` from durable `leader_sell_safety_scopes` rows in PostgreSQL.
@@ -422,19 +402,6 @@ impl OnchainDetectionSupervisor {
             if *shutdown_rx.borrow() {
                 break;
             }
-            // preserve reconnect/provider budget when catchup is blocked.
-            if let Some(ref rec) = self.recovery
-                && rec.blocked_reason(&self.config.stream_id).is_some()
-            {
-                self.stream_connected.store(false, Ordering::Release);
-                tokio::select! {
-                    _ = shutdown_rx.changed() => {
-                        if *shutdown_rx.borrow() { break; }
-                    }
-                    _ = self.recovery_wake.notified() => {}
-                }
-                continue;
-            }
             let wallets = watched_rx.borrow_and_update().clone();
             if wallets.is_empty() {
                 tokio::select! {
@@ -458,7 +425,8 @@ impl OnchainDetectionSupervisor {
                         _ = tokio::time::sleep(Duration::from_secs(2)) => {}
                     }
                 }
-                Err(_) => {
+                Err(error) => {
+                    tracing::warn!(%error, "polygon_logs_unavailable");
                     self.stream_connected.store(false, Ordering::Release);
                     tokio::select! {
                         _ = shutdown_rx.changed() => {
@@ -483,20 +451,6 @@ impl OnchainDetectionSupervisor {
             if *shutdown_rx.borrow() {
                 break;
             }
-            // if catch-up recovery is terminally blocked, pause without burning reconnect budget
-            // until an operator resolves/resumes via DetectionRecoveryCoordinator!
-            if let Some(ref rec) = self.recovery
-                && rec.blocked_reason(&self.config.stream_id).is_some()
-            {
-                self.stream_connected.store(false, Ordering::Release);
-                tokio::select! {
-                    _ = shutdown_rx.changed() => {
-                        if *shutdown_rx.borrow() { break; }
-                    }
-                    _ = self.recovery_wake.notified() => {}
-                }
-                continue;
-            }
             let wallets = watched_rx.borrow_and_update().clone();
             if wallets.is_empty() {
                 tokio::select! {
@@ -511,15 +465,16 @@ impl OnchainDetectionSupervisor {
             }
 
             let session_started = Instant::now();
-            if let Err(err) = self.catch_up_from_checkpoint(&wallets, &signal_tx).await
-                && matches!(err, BotError::Storage(ref s) if s == "gap_exceeds_limit")
-            {
-                // Caught and persisted as blocked in `catch_up_from_checkpoint`; do not spin reconnects.
-                continue;
+            // Also when the stream cannot be opened, trades keep arriving at the pace of the retries.
+            if let Err(error) = self.catch_up_from_checkpoint(&wallets, &signal_tx).await {
+                tracing::warn!(%error, "polygon_logs_unavailable");
             }
-            let _ = self
+            if let Err(error) = self
                 .run_polygon_ws_session(&wallets, &mut watched_rx, &signal_tx, &mut shutdown_rx)
-                .await;
+                .await
+            {
+                tracing::warn!(%error, "polygon_stream_interrupted");
+            }
             self.stream_connected.store(false, Ordering::Release);
 
             if *shutdown_rx.borrow() {
@@ -632,26 +587,24 @@ impl OnchainDetectionSupervisor {
             self.config.max_chunk_blocks,
         ) {
             Ok(w) => w,
-            Err(e) => {
-                if let Some(ref rec) = self.recovery {
-                    let _ = rec.record_blocked_gap(
-                        &self.config.stream_id,
-                        cp.block_number,
-                        head_block,
-                        "gap_exceeds_limit",
-                    );
-                }
-                if let Some(ref hook) = self.evidence_hook {
-                    let gap_val = json!({
-                        "provider": "rpc",
-                        "source_key": self.config.stream_id,
-                        "from_block": cp.block_number,
-                        "to_block": head_block,
-                        "reason": "gap_exceeds_limit",
-                    });
-                    hook("rpc", "gap", &gap_val);
-                }
-                return Err(e);
+            Err(_) => {
+                // Too much to read, and trades this old must not be copied any more. Waiting
+                // would only miss the next ones too.
+                tracing::error!(
+                    from_block = cp.block_number,
+                    to_block = head_block,
+                    "trades_missed: the bot was away for too long and skips these blocks. Check \
+                     whether the followed traders still hold your open positions."
+                );
+                self.report_feed("trades_missed", "gap_exceeds_limit", None);
+                let now_ms = Utc::now().timestamp_millis();
+                self.sqlite_state.lock().advance_checkpoint(
+                    &self.config.stream_id,
+                    head_block,
+                    "",
+                    now_ms,
+                )?;
+                return Ok(0);
             }
         };
         if windows.is_empty() {
@@ -661,7 +614,6 @@ impl OnchainDetectionSupervisor {
         let watched_set: AHashSet<EvmAddress> = watched_wallets.iter().copied().collect();
         let batches = grouped_log_subscription_batches(watched_wallets, self.config.group_size);
         let mut emitted = 0_usize;
-        let mut req_count = 0_u64;
 
         for win in &windows {
             for pair in &batches {
@@ -683,7 +635,6 @@ impl OnchainDetectionSupervisor {
                         Value::String(format!("0x{:x}", win.to_block)),
                     );
 
-                    req_count = req_count.saturating_add(1);
                     let logs = self
                         .rpc_eth_get_logs(http_url, Value::Object(get_logs_filter))
                         .await?;
@@ -699,15 +650,6 @@ impl OnchainDetectionSupervisor {
             let now_ms = Utc::now().timestamp_millis();
             let mut guard = self.sqlite_state.lock();
             let _ = guard.advance_checkpoint(&self.config.stream_id, win.to_block, "", now_ms)?;
-        }
-
-        if let Some(ref rec) = self.recovery {
-            let _ = rec.record_completed(
-                &self.config.stream_id,
-                cp.block_number,
-                head_block,
-                req_count,
-            );
         }
 
         Ok(emitted)
@@ -750,8 +692,40 @@ impl OnchainDetectionSupervisor {
             }
         }
 
-        let mut ping_interval = tokio::time::interval(Duration::from_secs(15));
+        // Side by side, because both may wait for the same position.
+        tokio::select! {
+            ended = self.read_polygon_ws(ws, &watched_set, watched_rx, signal_tx, shutdown_rx) => ended,
+            () = self.keep_caught_up(initial_wallets, signal_tx) => Ok(()),
+        }
+    }
+
+    /// Read the logs again while a stream is open. The first pass covers the moment between the
+    /// last read and the subscription, the later ones everything the stream does not report, and
+    /// they move the last seen block forward while no followed trader trades.
+    async fn keep_caught_up(
+        &self,
+        wallets: &[EvmAddress],
+        signal_tx: &mpsc::Sender<OrderFilledSignal>,
+    ) {
+        loop {
+            if let Err(error) = self.catch_up_from_checkpoint(wallets, signal_tx).await {
+                tracing::warn!(%error, "polygon_logs_unavailable");
+            }
+            tokio::time::sleep(self.config.catch_up_interval).await;
+        }
+    }
+
+    async fn read_polygon_ws(
+        &self,
+        mut ws: PolygonStream,
+        watched_set: &AHashSet<EvmAddress>,
+        watched_rx: &mut watch::Receiver<Vec<EvmAddress>>,
+        signal_tx: &mpsc::Sender<OrderFilledSignal>,
+        shutdown_rx: &mut watch::Receiver<bool>,
+    ) -> BotResult<()> {
+        let mut ping_interval = tokio::time::interval(self.config.stream_ping_interval);
         ping_interval.tick().await;
+        let mut last_frame = Instant::now();
 
         loop {
             tokio::select! {
@@ -770,11 +744,15 @@ impl OnchainDetectionSupervisor {
                     return Ok(());
                 }
                 _ = ping_interval.tick() => {
+                    if last_frame.elapsed() >= self.config.stream_idle_limit {
+                        return Err(BotError::Transport("polygon_ws_idle".into()));
+                    }
                     if ws.send(Message::Ping(Vec::new().into())).await.is_err() {
                         return Err(BotError::Transport("polygon_ws_ping_failed".into()));
                     }
                 }
                 frame_opt = ws.next() => {
+                    last_frame = Instant::now();
                     match frame_opt {
                         Some(Ok(Message::Text(text))) => {
                             if text.len() > MAX_RPC_WS_FRAME_BYTES {
@@ -783,9 +761,12 @@ impl OnchainDetectionSupervisor {
                             let Ok(env) = serde_json::from_str::<Value>(text.as_ref()) else {
                                 continue;
                             };
+                            if env.get("error").is_some() {
+                                return Err(BotError::Transport("polygon_ws_subscription_refused".into()));
+                            }
                             if env.get("method").and_then(Value::as_str) == Some("eth_subscription")
                                 && let Some(log_val) = env.pointer("/params/result")
-                                && let Some(delivery) = self.admit_log(log_val, &watched_set, false).await?
+                                && let Some(delivery) = self.admit_log(log_val, watched_set, false).await?
                             {
                                 let _ = signal_tx.send(delivery.signal.clone()).await;
                             }
@@ -983,9 +964,6 @@ impl OnchainDetectionSupervisor {
         let Some(decoded) = decode_order_filled_log(log_val) else {
             return Ok(None);
         };
-        if let Some(ref hook) = self.evidence_hook {
-            hook("rpc", "chain_log", log_val);
-        }
         let observed_at = Utc::now();
         let now_ms = observed_at.timestamp_millis();
         self.last_event_ms.store(now_ms, Ordering::Release);
@@ -994,15 +972,6 @@ impl OnchainDetectionSupervisor {
             .unwrap_or_else(|| u64::try_from(observed_at.timestamp().max(0)).unwrap_or(0));
         let Some(mut signal) = build_signal_from_log(&decoded, watched_wallets, Some(event_ts), "")
         else {
-            if let Some(bn) = decoded.block_number {
-                let mut guard = self.sqlite_state.lock();
-                let _ = guard.advance_checkpoint(
-                    &self.config.stream_id,
-                    bn,
-                    &decoded.block_hash,
-                    Utc::now().timestamp_millis(),
-                );
-            }
             return Ok(None);
         };
         signal.observed_at = Some(observed_at);
@@ -1022,16 +991,9 @@ impl OnchainDetectionSupervisor {
             removed: false,
             recovered: is_recovery,
         };
-        let delivery = self.admit_mined(signal, None, observation, hold).await?;
-        if bn > 0 {
-            let _ = self.sqlite_state.lock().advance_checkpoint(
-                &self.config.stream_id,
-                bn,
-                &decoded.block_hash,
-                Utc::now().timestamp_millis(),
-            )?;
-        }
-        Ok(delivery)
+        // Only reading the logs moves the last seen block: a live trade says nothing about the
+        // blocks before it.
+        self.admit_mined(signal, None, observation, hold).await
     }
 
     /// Tell the position tracker about a mined fill. The log recovery repeats recent blocks
@@ -1194,22 +1156,20 @@ impl OnchainDetectionSupervisor {
                 && bn > 0
                 && let Some(ref http_url) = self.config.rpc_http_url
             {
-                let balance = self.query_erc1155_prefill_balance(
-                    http_url,
-                    signal.leader_wallet,
-                    &signal.token_id,
-                    bn - 1,
-                );
+                let balance = self.balance_before(http_url, signal, bn);
                 let earlier = self.query_net_shares_before_log(http_url, signal, observation);
                 let (balance, earlier) = tokio::join!(balance, earlier);
                 if let Some((_, same_order)) = earlier {
                     signal.occurrence = signal.occurrence.max(same_order);
                 }
-                balance
-                    .ok()
+                let proven = balance
                     .zip(earlier)
                     .map(|(balance, (net, _))| balance + net)
-                    .filter(|b| *b > Decimal::ZERO)
+                    .filter(|b| *b > Decimal::ZERO);
+                match proven {
+                    Some(prefill) => Some(prefill),
+                    None => self.balance_since(http_url, signal, bn).await,
+                }
             } else {
                 None
             };
@@ -1220,6 +1180,15 @@ impl OnchainDetectionSupervisor {
                 signal.size,
                 proven_prefill,
             );
+            if decision.degraded_scope_latched {
+                tracing::error!(
+                    leader = %signal.leader_wallet.to_lower_hex(),
+                    token_id = %signal.token_id,
+                    copied_fraction = %decision.fraction,
+                    "leader_sale_size_unknown: the Polygon node did not say how much of the \
+                     position was sold. Check your position."
+                );
+            }
             signal.leader_sell_fraction = Some(decision.fraction);
             signal.sell_fraction_resolution = decision.resolution.to_owned();
 
@@ -1504,6 +1473,47 @@ impl OnchainDetectionSupervisor {
             .find(|balance| *balance > Decimal::ZERO)
             .filter(|balance| *balance >= signal.size)
             .map(|balance| (signal.size / balance, number))
+    }
+
+    /// What the leader held before the block of a sale.
+    async fn balance_before(
+        &self,
+        url: &str,
+        signal: &OrderFilledSignal,
+        block: u64,
+    ) -> Option<Decimal> {
+        for attempt in 0..BALANCE_ATTEMPTS {
+            if attempt > 0 {
+                tokio::time::sleep(BLOCK_LOG_RETRY_DELAY).await;
+            }
+            let (leader, token) = (signal.leader_wallet, &signal.token_id);
+            if let Ok(balance) = self
+                .query_erc1155_prefill_balance(url, leader, token, block - 1)
+                .await
+            {
+                return Some(balance);
+            }
+        }
+        None
+    }
+
+    /// The same from the state after the sale: what the leader holds now and what was sold. Free
+    /// nodes drop older state within minutes. Trades since then are counted in, so this follows
+    /// the position the leader has now.
+    async fn balance_since(
+        &self,
+        url: &str,
+        signal: &OrderFilledSignal,
+        block: u64,
+    ) -> Option<Decimal> {
+        let head = self.rpc_eth_block_number(url).await.ok()?;
+        if head < block {
+            return None;
+        }
+        self.query_erc1155_prefill_balance(url, signal.leader_wallet, &signal.token_id, head)
+            .await
+            .ok()
+            .map(|left| left + signal.size)
     }
 
     /// Query ERC-1155 `balanceOf(leader, token_id)` via JSON-RPC `eth_call` at `prefill_block_number`.

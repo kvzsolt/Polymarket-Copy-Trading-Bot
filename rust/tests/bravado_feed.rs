@@ -108,6 +108,10 @@ struct Chain {
     delay: Duration,
     /// Balances are answered with a JSON-RPC error, as for state the node no longer has.
     stateless: bool,
+    /// Only the state of the latest block can be read, as on free public nodes.
+    pruned: bool,
+    /// Number of the latest block; without one the node does not answer.
+    head: Option<u64>,
     /// Every `OrderFilled` log of the leader in the block of the mined fills.
     logs: fn() -> Vec<Value>,
 }
@@ -119,6 +123,8 @@ impl Chain {
             settled: false,
             delay: Duration::ZERO,
             stateless: false,
+            pruned: false,
+            head: None,
             logs: || vec![log_of(&sell("fill_mined"))],
         }
     }
@@ -133,11 +139,14 @@ impl Chain {
         };
         let pending = fixture("fill_pending");
         let nonce = pending["nonce"].as_u64().expect("nonce");
-        if self.stateless && request["method"] == "eth_call" {
+        let latest = self.head.map(|head| format!("0x{head:x}"));
+        let too_old = self.pruned && request["params"][1].as_str() != latest.as_deref();
+        if (self.stateless || too_old) && request["method"] == "eth_call" {
             let error = json!({"code": -32000, "message": "missing trie node"});
             return json!({"jsonrpc": "2.0", "id": request["id"], "error": error});
         }
         let result = match request["method"].as_str() {
+            Some("eth_blockNumber") => json!(latest),
             Some("eth_getBlockByNumber") => json!({"number": "0x100", "hash": proof_block()}),
             // Like the public node, which refuses this query by block hash.
             Some("eth_getLogs") if request["params"][0]["fromBlock"].is_string() => {
@@ -642,6 +651,90 @@ async fn an_exit_needs_both_the_balance_and_the_logs_of_its_block() {
         let resolution = signals[0].sell_fraction_resolution.as_str();
         assert_eq!(resolution, "emergency_fallback_0_15", "no {case}");
     }
+}
+
+fn mined_block() -> u64 {
+    fixture("fill_mined")["block"]["number"]
+        .as_u64()
+        .expect("block number")
+}
+
+/// Free public nodes keep old state only for minutes. What the leader holds now still tells how
+/// much of the position went, as long as the node has seen the sale.
+#[tokio::test]
+async fn without_old_state_an_exit_is_sized_by_what_the_leader_still_holds() {
+    let watched = AHashSet::from_iter([leader()]);
+    let emergency = Some(Decimal::new(15, 2));
+    let half = Some(Decimal::new(5, 1));
+    for (case, head, expected) in [
+        ("after the sale", mined_block() + 5, half),
+        ("behind the sale", mined_block() - 2, emergency),
+    ] {
+        let chain = Chain {
+            settled: true,
+            pruned: true,
+            head: Some(head),
+            ..Chain::holding(2_000) // 1,000 sold, 1,000 left
+        };
+        let dir = TempDir::new().expect("dir");
+        let detection = supervisor(with_chain(chain.serve().await), &dir);
+        let signals = ingest(&detection, &frame(&sell("fill_mined")), &watched).await;
+        assert_eq!(signals[0].leader_sell_fraction, expected, "{case}");
+    }
+}
+
+/// A bot that was off for days misses the trades of that time and goes on with the next one.
+#[tokio::test]
+async fn a_long_absence_is_skipped_and_the_next_trade_is_seen() {
+    let dir = TempDir::new().expect("dir");
+    let journal = SqliteDetectionState::open(&dir.path().join("detection.sqlite3"), 4096);
+    journal
+        .expect("journal")
+        .advance_checkpoint("polygon_logs_v2", 1, "", 0)
+        .expect("last seen block");
+    let chain = Chain {
+        head: Some(mined_block()),
+        ..Chain::holding(4_000)
+    };
+    let detection = supervisor(with_chain(chain.serve().await), &dir);
+    let seen = run_for(detection, 1, Duration::from_secs(8)).await;
+    assert_eq!(seen.len(), 1);
+}
+
+/// A stream that stops answering is replaced, and trades it never reported come from the logs.
+#[tokio::test]
+async fn a_silent_stream_is_replaced_and_its_gaps_are_filled() {
+    let connections = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&connections);
+    let silent = Router::new().route(
+        "/",
+        get(move |upgrade: WebSocketUpgrade| {
+            let counter = Arc::clone(&counter);
+            async move {
+                counter.fetch_add(1, Ordering::SeqCst);
+                // Never read, so not even a ping is answered.
+                upgrade.on_upgrade(|socket| async move {
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                    drop(socket);
+                })
+            }
+        }),
+    );
+    let chain = Chain {
+        head: Some(mined_block()),
+        ..Chain::holding(4_000)
+    };
+    let config = OnchainDetectionConfig {
+        rpc_ws_url: Some(format!("ws://{}/", listen(silent).await)),
+        stream_ping_interval: Duration::from_millis(50),
+        stream_idle_limit: Duration::from_millis(200),
+        catch_up_interval: Duration::from_millis(50),
+        ..with_chain(chain.serve().await)
+    };
+    let dir = TempDir::new().expect("dir");
+    let seen = run_for(supervisor(config, &dir), 2, Duration::from_secs(3)).await;
+    assert_eq!(seen.len(), 1, "from the logs, and only once");
+    assert!(connections.load(Ordering::SeqCst) > 1, "reconnected");
 }
 
 #[tokio::test]
