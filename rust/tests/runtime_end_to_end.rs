@@ -201,6 +201,8 @@ async fn a_paper_task_copies_a_leader_fill_until_the_full_stop() {
     );
     env_map.insert("PMCOPY__APP__ENABLE_METRICS_SERVER".into(), "true".into());
     env_map.insert("PMCOPY__APP__METRICS_PORT".into(), "0".into());
+    let venue = std::sync::Arc::new(FakeVenue::for_owner(owner_signer.address()));
+    venue.point_config_at(&mut env_map).await;
     let cfg = AppConfig::load(LoadConfigOptions {
         deployment_root: Some(Path::new(".").to_path_buf()),
         secrets_path: Some(tmp_data.path().join("none.env")),
@@ -249,27 +251,9 @@ async fn a_paper_task_copies_a_leader_fill_until_the_full_stop() {
         .await
         .expect("create active copy task");
 
-    // 3. Seed an executable orderbook in `PaperExecutionGateway` and emit a mined `OrderFilledSignal`!
-    let condition_id = format!("0x{}", "ab".repeat(32));
+    // 3. Emit a mined trade of the leader. The simulator reads the book from the exchange.
     let token_id = "98765432109876543210";
-    let paper = handle.paper_gateway.as_ref().expect("paper gateway");
-    paper.set_book(ClobOrderBook {
-        token_id: token_id.to_owned(),
-        condition_id: condition_id.clone(),
-        timestamp: "1765000100".to_owned(),
-        hash: "bookhash15".to_owned(),
-        bids: vec![BookLevel {
-            price: Decimal::new(49, 2),
-            size: Decimal::from(500),
-        }],
-        asks: vec![BookLevel {
-            price: Decimal::new(50, 2),
-            size: Decimal::from(500),
-        }],
-        minimum_order_size: Decimal::from(5),
-        tick_size: Decimal::new(1, 2),
-        negative_risk: false,
-    });
+    let condition_id = FakeVenue::condition_of(token_id);
 
     let signal = OnchainTradeSignal {
         leader_wallet: leader_addr,
@@ -392,6 +376,10 @@ async fn start_paper_engine(
     for name in ["GAMMA_URL", "DATA_URL", "CLOB_URL", "RPC_URL"] {
         env_map.insert(format!("PMCOPY__POLYMARKET__{name}"), OFFLINE.to_owned());
     }
+    env_map.insert(
+        "PMCOPY__POLYMARKET__MARKET_WS_URL".to_owned(),
+        OFFLINE.replace("http", "ws"),
+    );
     let cfg = AppConfig::load(LoadConfigOptions {
         deployment_root: Some(Path::new(".").to_path_buf()),
         secrets_path: Some(data_dir.join("none.env")),
@@ -1210,6 +1198,33 @@ struct FakeVenue {
 }
 
 impl FakeVenue {
+    fn for_owner(owner: EvmAddress) -> Self {
+        Self {
+            orders: std::sync::Mutex::default(),
+            refreshed: std::sync::Mutex::default(),
+            fee_outage: std::sync::Mutex::default(),
+            owner,
+            collateral_micro: 200_000_000,
+        }
+    }
+
+    /// Serve the exchange and make the configuration use it instead of the real one.
+    async fn point_config_at(self: &std::sync::Arc<Self>, env: &mut BTreeMap<String, String>) {
+        let url = std::sync::Arc::clone(self).serve().await;
+        let stream = format!("{}/stream", url.replace("http", "ws"));
+        for (name, value) in [
+            ("GEOBLOCK_URL", format!("{url}/geoblock")),
+            ("MARKET_WS_URL", stream.clone()),
+            ("USER_WS_URL", stream),
+            ("GAMMA_URL", url.clone()),
+            ("CLOB_URL", url),
+            ("DATA_URL", OFFLINE.to_owned()),
+            ("RPC_URL", OFFLINE.to_owned()),
+        ] {
+            env.insert(format!("PMCOPY__POLYMARKET__{name}"), value);
+        }
+    }
+
     async fn serve(self: std::sync::Arc<Self>) -> String {
         let app = Router::new().route("/stream", get(Self::stream)).fallback(
             move |method: axum::http::Method, uri: axum::http::Uri, body: String| {
@@ -1381,6 +1396,12 @@ impl FakeVenue {
                     .lock()
                     .expect("outage")
                     .get_or_insert_with(|| std::time::Instant::now() + Duration::from_secs(3));
+                if !Self::reaches_the_book(&order["order"]) {
+                    return Self::refuse(
+                        "no orders found to match with FAK order. FAK orders are partially filled \
+                         or killed if no match is found.",
+                    );
+                }
                 let mut orders = self.orders.lock().expect("orders");
                 orders.push(order);
                 json!({
@@ -1488,6 +1509,18 @@ impl FakeVenue {
             return None;
         }
         recover_inner_owner(&payload, &signature[..132]).ok()
+    }
+
+    /// Whether the limit of an order reaches the 0.49 / 0.50 book.
+    fn reaches_the_book(order: &Value) -> bool {
+        let amount =
+            |name: &str| Decimal::from_str(order[name].as_str().expect("amount")).expect("decimal");
+        let (maker, taker) = (amount("makerAmount"), amount("takerAmount"));
+        if order["side"] == "BUY" {
+            maker / taker >= Decimal::new(50, 2)
+        } else {
+            taker / maker <= Decimal::new(49, 2)
+        }
     }
 
     /// Every submitted order, filled completely at the price of the book.
@@ -1602,15 +1635,7 @@ async fn a_trader_file_places_live_orders_signed_with_the_users_own_key() {
         .expect("local eoa")
         .address();
     let (deposit, _) = derive_deposit_wallet_addresses(owner).expect("deposit wallet");
-    let venue = std::sync::Arc::new(FakeVenue {
-        orders: std::sync::Mutex::default(),
-        refreshed: std::sync::Mutex::default(),
-        fee_outage: std::sync::Mutex::default(),
-        owner,
-        collateral_micro: 200_000_000,
-    });
-    let url = std::sync::Arc::clone(&venue).serve().await;
-    let stream = format!("{}/stream", url.replace("http", "ws"));
+    let venue = std::sync::Arc::new(FakeVenue::for_owner(owner));
 
     let data = TempDir::new().expect("data dir");
     let config_dir = data.path().join("config");
@@ -1627,18 +1652,10 @@ async fn a_trader_file_places_live_orders_signed_with_the_users_own_key() {
             ("EXECUTION__TRADING_MODE", "live".into()),
             ("WALLET__PRIVATE_KEY", key.into()),
             ("WALLET__FUNDER_ADDRESS", deposit.to_lower_hex()),
-            ("POLYMARKET__GEOBLOCK_URL", format!("{url}/geoblock")),
-            ("POLYMARKET__MARKET_WS_URL", stream.clone()),
-            ("POLYMARKET__USER_WS_URL", stream),
         ]
         .map(|(name, value)| (format!("PMCOPY__{name}"), value)),
     );
-    for name in ["GAMMA_URL", "CLOB_URL"] {
-        env.insert(format!("PMCOPY__POLYMARKET__{name}"), url.clone());
-    }
-    for name in ["DATA_URL", "RPC_URL"] {
-        env.insert(format!("PMCOPY__POLYMARKET__{name}"), OFFLINE.to_owned());
-    }
+    venue.point_config_at(&mut env).await;
     let options = LoadConfigOptions {
         deployment_root: Some(Path::new(".").to_path_buf()),
         config_dir: Some(config_dir),

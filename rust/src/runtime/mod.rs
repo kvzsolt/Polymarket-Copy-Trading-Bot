@@ -334,9 +334,10 @@ impl BotRuntimeEngine {
                 }
                 (direct, None)
             } else {
-                let paper = Arc::new(PaperExecutionGateway::with_market_store(Arc::clone(
-                    &market_store,
-                )));
+                let paper = Arc::new(
+                    PaperExecutionGateway::with_market_store(Arc::clone(&market_store))
+                        .reading_from(Arc::new(DirectClobGateway::new((*clob_client).clone()))),
+                );
                 readiness.set_flag("api_ok", true);
                 readiness.set_flag("gateway_ok", true);
                 (paper.clone(), Some(paper))
@@ -735,31 +736,24 @@ impl BotRuntimeEngine {
 
             let mkt_svc = Arc::clone(&self.market_service);
             let readiness = Arc::clone(&self.readiness);
-            let custom_mkt_ws = !self.cfg.str_at(&["polymarket", "market_ws_url"]).is_empty();
-            if !is_live && !custom_mkt_ws {
-                // Paper mode without external WS override uses deterministic local/REST book store.
-                readiness.set_flag("wss_market_ok", true);
-                readiness.set_flag("market_data_ready", true);
-            } else {
-                let stop_ws = shutdown_rx.clone();
-                let wrx = watched_tokens_rx.clone();
-                worker_handles.push(supervise_worker(
-                    "market_wss_supervisor",
-                    Arc::clone(&self.readiness),
-                    Arc::clone(&self.telemetry),
-                    stop_ws,
-                    move |srx| {
-                        let mkt_svc = Arc::clone(&mkt_svc);
-                        let readiness = Arc::clone(&readiness);
-                        let wrx = wrx.clone();
-                        async move {
-                            readiness.set_flag("wss_market_ok", true);
-                            readiness.set_flag("market_data_ready", true);
-                            mkt_svc.run_ws_supervisor(wrx, srx).await
-                        }
-                    },
-                ));
-            }
+            let stop_ws = shutdown_rx.clone();
+            let wrx = watched_tokens_rx.clone();
+            worker_handles.push(supervise_worker(
+                "market_wss_supervisor",
+                Arc::clone(&self.readiness),
+                Arc::clone(&self.telemetry),
+                stop_ws,
+                move |srx| {
+                    let mkt_svc = Arc::clone(&mkt_svc);
+                    let readiness = Arc::clone(&readiness);
+                    let wrx = wrx.clone();
+                    async move {
+                        readiness.set_flag("wss_market_ok", true);
+                        readiness.set_flag("market_data_ready", true);
+                        mkt_svc.run_ws_supervisor(wrx, srx).await
+                    }
+                },
+            ));
         }
 
         // 7. `user-wss-supervisor` + consumer + `ManualSyncService` (operator live mode with L2 credentials)

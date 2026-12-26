@@ -310,9 +310,12 @@ impl ClobGateway for DirectClobGateway {
 }
 
 /// Deterministic orderbook-walking paper simulator.
-/// Never transmits live orders; walks injected override books or live `MarketStateStore` fallback
-/// depth respecting `post_only`, FAK/FOK/GTC, `BUY` USDC spend budgets, and exponent-1 paper fees.
+/// Never transmits live orders. It walks the order book of the real market (or an injected book, or
+/// the last book of `MarketStateStore` when the market cannot be read) respecting `post_only`,
+/// FAK/FOK/GTC, `BUY` USDC spend budgets, and exponent-1 paper fees.
 pub struct PaperExecutionGateway {
+    /// Public reads of the real exchange. Orders never go there.
+    venue: Option<Arc<dyn ClobGateway>>,
     seq: AtomicU64,
     books: Mutex<HashMap<String, ClobOrderBook>>,
     market_store: RwLock<Option<Arc<MarketStateStore>>>,
@@ -330,6 +333,7 @@ impl Default for PaperExecutionGateway {
 impl PaperExecutionGateway {
     pub fn new() -> Self {
         Self {
+            venue: None,
             seq: AtomicU64::new(1),
             books: Mutex::new(HashMap::new()),
             market_store: RwLock::new(None),
@@ -353,6 +357,7 @@ impl PaperExecutionGateway {
             return Err(BotError::VenueFeeCurve("venue_fee_rate_invalid".to_owned()));
         }
         Ok(Self {
+            venue: None,
             seq: AtomicU64::new(1),
             books: Mutex::new(HashMap::new()),
             market_store: RwLock::new(market_store),
@@ -382,10 +387,34 @@ impl PaperExecutionGateway {
         self.books.lock().insert(book.token_id.clone(), book);
     }
 
-    fn resolve_book(&self, token_id: &str) -> Option<ClobOrderBook> {
-        if let Some(override_book) = self.books.lock().get(token_id).cloned() {
-            return Some(override_book);
+    /// Take books, order rules and fees from the real exchange.
+    #[must_use]
+    pub fn reading_from(mut self, venue: Arc<dyn ClobGateway>) -> Self {
+        self.venue = Some(venue);
+        self
+    }
+
+    fn injected_book(&self, token_id: &str) -> Option<ClobOrderBook> {
+        self.books.lock().get(token_id).cloned()
+    }
+
+    /// The book an order meets now.
+    async fn current_book(&self, token_id: &str) -> Result<ClobOrderBook, BotError> {
+        if let Some(book) = self.injected_book(token_id) {
+            return Ok(book);
         }
+        let read = match &self.venue {
+            Some(venue) => venue.get_orderbook(token_id).await,
+            None => Err(BotError::PolymarketApi {
+                code: "not_found".to_owned(),
+                status: Some(404),
+                ambiguous: false,
+            }),
+        };
+        read.or_else(|error| self.stored_book(token_id).ok_or(error))
+    }
+
+    fn stored_book(&self, token_id: &str) -> Option<ClobOrderBook> {
         let store_opt = self.market_store.read().clone();
         let store = store_opt?;
         let st = store.snapshot_state(token_id)?;
@@ -604,14 +633,7 @@ impl ClobGateway for PaperExecutionGateway {
         &'a self,
         token_id: &'a str,
     ) -> BoxFuture<'a, Result<ClobOrderBook, BotError>> {
-        let res = self
-            .resolve_book(token_id)
-            .ok_or_else(|| BotError::PolymarketApi {
-                code: "not_found".to_owned(),
-                status: Some(404),
-                ambiguous: false,
-            });
-        Box::pin(async move { res })
+        Box::pin(self.current_book(token_id))
     }
 
     fn get_execution_metadata<'a>(
@@ -619,31 +641,29 @@ impl ClobGateway for PaperExecutionGateway {
         token_id: &'a str,
         condition_id: &'a str,
     ) -> BoxFuture<'a, Result<ExecutionMetadata, BotError>> {
-        let fee_rate_bps = (*self.fee_rate.read() * Decimal::from(10_000u32))
-            .trunc()
-            .to_string()
-            .parse::<u32>()
-            .unwrap_or(0);
-        let res = self
-            .resolve_book(token_id)
-            .map(|b| ExecutionMetadata {
-                token_id: b.token_id,
+        Box::pin(async move {
+            if let (None, Some(venue)) = (self.injected_book(token_id), &self.venue) {
+                return venue.get_execution_metadata(token_id, condition_id).await;
+            }
+            let book = self.current_book(token_id).await?;
+            let fee_rate_bps = (self.fee_rate() * Decimal::from(10_000u32))
+                .trunc()
+                .to_string()
+                .parse::<u32>()
+                .unwrap_or(0);
+            Ok(ExecutionMetadata {
+                token_id: book.token_id,
                 condition_id: if condition_id.is_empty() {
-                    b.condition_id
+                    book.condition_id
                 } else {
                     condition_id.to_owned()
                 },
-                tick_size: b.tick_size,
-                min_order_size: b.minimum_order_size,
-                neg_risk: b.negative_risk,
+                tick_size: book.tick_size,
+                min_order_size: book.minimum_order_size,
+                neg_risk: book.negative_risk,
                 fee_rate_bps: Some(fee_rate_bps),
             })
-            .ok_or_else(|| BotError::PolymarketApi {
-                code: "not_found".to_owned(),
-                status: Some(404),
-                ambiguous: false,
-            });
-        Box::pin(async move { res })
+        })
     }
 
     fn submit_signed_order<'a>(
@@ -652,15 +672,21 @@ impl ClobGateway for PaperExecutionGateway {
         _erc7739_signature: &'a str,
         now_unix_secs: i64,
     ) -> BoxFuture<'a, Result<ClobSubmitResult, BotError>> {
-        let res = (|| -> Result<ClobSubmitResult, BotError> {
+        Box::pin(async move {
             payload.validate()?;
-            let book = self
-                .resolve_book(payload.token_id.as_str())
-                .ok_or_else(|| BotError::PolymarketApi {
-                    code: "no_orderbook".to_owned(),
-                    status: Some(404),
-                    ambiguous: false,
-                })?;
+            // Nothing was sent anywhere, so a book that cannot be read is a definite refusal.
+            let no_book = |_| BotError::PolymarketApi {
+                code: "no_orderbook".to_owned(),
+                status: Some(404),
+                ambiguous: false,
+            };
+            let token_id = payload.token_id.as_str();
+            let book = self.current_book(token_id).await.map_err(no_book)?;
+            let configured_fee_rate = self
+                .get_taker_fee_rate(token_id, &book.condition_id)
+                .await
+                .map_err(no_book)?
+                .unwrap_or_else(|| self.fee_rate());
 
             let opp_levels = match payload.side {
                 OrderSide::Buy => &book.asks,
@@ -685,7 +711,6 @@ impl ClobGateway for PaperExecutionGateway {
                 }
             }
 
-            let configured_fee_rate = *self.fee_rate.read();
             let requested_shares = match payload.side {
                 OrderSide::Buy => {
                     Decimal::from(payload.taker_amount_micro) / Decimal::from(MICRO_SCALE)
@@ -777,7 +802,8 @@ impl ClobGateway for PaperExecutionGateway {
                 let avg_px = (filled_notional / filled_shares).round_dp(6);
                 let fee_bps = (configured_fee_rate * Decimal::from(10_000u32)).normalize();
                 self.fills.lock().push(ClobTradeFill {
-                    trade_id: format!("paper-trade-{n}"),
+                    // The counter starts again with the process, the order id does not repeat.
+                    trade_id: format!("paper-trade-{oid}"),
                     order_id: Some(oid.clone()),
                     taker_order_id: Some(oid.clone()),
                     market: book.condition_id,
@@ -816,8 +842,7 @@ impl ClobGateway for PaperExecutionGateway {
                 taking_amount: Some(taking_amount),
                 making_amount: Some(making_amount),
             })
-        })();
-        Box::pin(async move { res })
+        })
     }
 
     fn cancel_order<'a>(
@@ -910,11 +935,15 @@ impl ClobGateway for PaperExecutionGateway {
 
     fn get_taker_fee_rate<'a>(
         &'a self,
-        _token_id: &'a str,
-        _condition_id: &'a str,
+        token_id: &'a str,
+        condition_id: &'a str,
     ) -> BoxFuture<'a, Result<Option<Decimal>, BotError>> {
-        let rate = *self.fee_rate.read();
-        Box::pin(async move { Ok(Some(rate)) })
+        Box::pin(async move {
+            match (self.injected_book(token_id), &self.venue) {
+                (None, Some(venue)) => venue.get_taker_fee_rate(token_id, condition_id).await,
+                _ => Ok(Some(self.fee_rate())),
+            }
+        })
     }
 }
 

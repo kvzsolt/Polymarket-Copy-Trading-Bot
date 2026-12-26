@@ -559,6 +559,15 @@ impl CopyTaskEntryPriceService {
 
         let hundred = Decimal::from(100);
         let is_buy = action == "BUY";
+        // `above` lets a buy pay more than the leader. For a sell the same allowance points down,
+        // because a sell above the leader's price finds no buyer.
+        let allowed_to = |offset: Decimal| {
+            if is_buy == (task.price.offset_direction == PriceOffsetDirection::Above) {
+                ref_price + offset
+            } else {
+                ref_price - offset
+            }
+        };
         let raw_bound = if !task.price.enabled {
             ref_price
         } else {
@@ -575,18 +584,15 @@ impl CopyTaskEntryPriceService {
                         ref_price
                     }
                 }
-                PriceOffsetMode::Fixed => match task.price.offset_direction {
-                    PriceOffsetDirection::Above => ref_price + task.price.offset,
-                    PriceOffsetDirection::Below => ref_price - task.price.offset,
-                },
-                PriceOffsetMode::Percentage => {
-                    let delta = ref_price * task.price.offset / hundred;
-                    match task.price.offset_direction {
-                        PriceOffsetDirection::Above => ref_price + delta,
-                        PriceOffsetDirection::Below => ref_price - delta,
-                    }
-                }
+                PriceOffsetMode::Fixed => allowed_to(task.price.offset),
+                PriceOffsetMode::Percentage => allowed_to(ref_price * task.price.offset / hundred),
             }
+        };
+        // An exit is worth more than its price: below the lowest price it asks for the lowest one.
+        let raw_bound = if is_buy {
+            raw_bound
+        } else {
+            raw_bound.max(tick_size.unwrap_or(Decimal::new(1, 3)))
         };
 
         // Fail closed when unquantized derived limit falls outside (0, 1); NEVER clamp to 0.999999!
@@ -1893,6 +1899,41 @@ mod tests {
             has_sports_type_entry: false,
             proposed_notional: Decimal::ZERO,
         }
+    }
+
+    /// A sell must be allowed to go below the leader's price wherever a buy may go above it.
+    #[test]
+    fn the_price_allowance_of_a_sell_mirrors_the_one_of_a_buy() {
+        let limit = |mode, offset: Decimal, side: &str, price: Decimal| {
+            let mut task = CopyTask::new_default("t", "T", "0xleader", "acct");
+            task.price.enabled = true;
+            task.price.offset_mode = mode;
+            task.price.offset_direction = PriceOffsetDirection::Above;
+            task.price.offset = offset;
+            task.price.max_slippage_percent = Decimal::ZERO;
+            CopyTaskEntryPriceService
+                .evaluate(&task, side, price, None, false, Some(Decimal::new(1, 2)))
+                .limit_price
+        };
+        let cents = |value| Some(Decimal::new(value, 2));
+        let half = Decimal::new(50, 2);
+        let four = Decimal::new(4, 2);
+        assert_eq!(limit(PriceOffsetMode::Fixed, four, "BUY", half), cents(54));
+        assert_eq!(limit(PriceOffsetMode::Fixed, four, "SELL", half), cents(46));
+        let eight = Decimal::from(8);
+        assert_eq!(
+            limit(PriceOffsetMode::Percentage, eight, "BUY", half),
+            cents(54)
+        );
+        assert_eq!(
+            limit(PriceOffsetMode::Percentage, eight, "SELL", half),
+            cents(46)
+        );
+        // The leader leaves at 3 cents: the exit goes to the lowest price instead of nowhere.
+        assert_eq!(
+            limit(PriceOffsetMode::Fixed, four, "SELL", Decimal::new(3, 2)),
+            cents(1)
+        );
     }
 
     #[test]

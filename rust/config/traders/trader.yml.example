@@ -36,10 +36,15 @@ task:
     enabled: true
     min_price: 0.20
     max_price: 0.90
-    offset_mode: fixed
-    offset_direction: above
-    offset: 0.04
+    # A buy may cost up to this many percent more than the leader paid, and a sell may bring that
+    # much less. The bot never trades outside this limit.
     max_slippage_percent: 8
+    # disabled | fixed (`offset` in USDC per share) | percentage. Anything but `disabled` replaces
+    # the limit above by the offset, and a buy whose offset exceeds it is skipped.
+    # `above` means at a worse price than the leader, for buys and for sells.
+    offset_mode: disabled
+    offset_direction: above
+    offset: 0
 
   # What to copy.
   reaction:
