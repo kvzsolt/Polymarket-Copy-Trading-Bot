@@ -29,6 +29,7 @@ use crate::signing::eip712::LocalEoaSigner;
 use crate::signing::presign::{PreSignKey, PreSignPool};
 use crate::storage::postgres::extended_repos::ExtendedCopyTaskRepo;
 use crate::storage::postgres::locks_and_repos::OrdersAndFillsRepo;
+use crate::storage::postgres::position_ledger::has_open_orders;
 use crate::storage::postgres::risk_repos::AccountExposureRepo;
 use crate::telemetry::{TelemetryEventType, TelemetryHub};
 
@@ -158,25 +159,12 @@ impl ManualSyncService {
         //    (c) if the latest local fill has known settlement tx hashes and `/v2/activity`
         //        covers that window, the settlement tx is already visible in Data API, and
         //    (d) no new fill commits while `/v2/positions` is in flight.
-        let has_unresolved_orders: bool = sqlx::query_scalar(
-            "SELECT EXISTS (
-                 SELECT 1 FROM orders
-                 WHERE LOWER(user_id) = LOWER($1)
-                   AND status NOT IN (
-                       'filled', 'filled_reconciled', 'trade_confirmed', 'confirmed',
-                       'cancelled', 'canceled', 'expired', 'rejected',
-                       'confirmed_absent', 'auto_released_ambiguous',
-                       'terminal_failed', 'submission_failed'
-                   )
-             ) OR EXISTS (
-                 SELECT 1 FROM order_reservations
-                 WHERE user_id = $1 AND status = 'active'
-             )",
-        )
-        .bind(&self.user_id)
-        .fetch_one(&*self.pool)
-        .await
-        .unwrap_or(true);
+        let has_unresolved_orders = match self.pool.acquire().await {
+            Ok(mut conn) => has_open_orders(&mut conn, &self.user_id, None)
+                .await
+                .unwrap_or(true),
+            Err(_) => true,
+        };
 
         if !has_unresolved_orders
             && let Ok(checkpoint) =

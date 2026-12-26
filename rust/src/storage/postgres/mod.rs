@@ -11,9 +11,9 @@ pub use extended_repos::{
     StaleLocksRepo, StaleLocksResolutionReport, StaleSubmissionLockRow, TaskListFilter,
 };
 pub use risk_repos::{
-    AccountExposureRepo, AccountExposureSnapshot, AccountLossStateRepo, DurableAccountLossState,
-    DurableRiskLotRow, ReentryLockRow, ReentryLocksRepo, RiskLotsRepo, TradingAccountControlRepo,
-    TradingAccountControlRow,
+    AccountExposureRepo, AccountExposureSnapshot, AccountLossStateRepo, DayStartEquity,
+    DurableAccountLossState, DurableRiskLotRow, ReentryLockRow, ReentryLocksRepo, RiskLotsRepo,
+    SettledCash, TradingAccountControlRepo, TradingAccountControlRow,
 };
 
 use std::fmt;

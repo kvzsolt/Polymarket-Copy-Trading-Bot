@@ -458,6 +458,11 @@ impl PolymarketDataClient {
         let st = Wire::choice(Some(&Value::String(status.to_owned())), POSITION_STATES)?;
         let lim_s = limit.to_string();
         let mut q = vec![("user", u.as_str()), ("status", st)];
+        // Without this a won position disappears from the answer once its market is archived,
+        // although it still waits to be redeemed.
+        if st != "CLOSED" {
+            q.push(("include_archived", "true"));
+        }
         if let Some(cur) = cursor {
             if cur.is_empty() || cur.len() > 4096 {
                 return Err(api_err("input"));

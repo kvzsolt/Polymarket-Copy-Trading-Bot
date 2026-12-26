@@ -395,7 +395,10 @@ async fn direct_polymarket_clients_enforce_no_dup_json_dec14_rule_and_mutation_a
         )
         .route(
             "/v2/positions",
-            get(|| async {
+            get(|uri: axum::http::Uri| async move {
+                // A won position of an archived market is only listed on request.
+                let query = uri.query().unwrap_or_default();
+                assert!(query.contains("include_archived=true"), "{query}");
                 (
                     StatusCode::OK,
                     [("content-type", "application/json")],

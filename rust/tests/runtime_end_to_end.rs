@@ -20,6 +20,7 @@ use pmcopy_engine::config::{AppConfig, LoadConfigOptions};
 use pmcopy_engine::detection::order_filled::{
     DetectionConfidence, OrderFilledSignal as OnchainTradeSignal, WatchedRole,
 };
+use pmcopy_engine::detection::sqlite_state::{MinedActionObservation, SqliteDetectionState};
 use pmcopy_engine::domain::contracts::{
     CTF_EXCHANGE_V2_ADDRESS, EXCHANGE_V3_ADDRESS, POLYGON_CHAIN_ID,
 };
@@ -36,7 +37,7 @@ use pmcopy_engine::storage::postgres::locks_and_repos::{
     AccountOwnershipRepo, CopyTaskRepo, OrdersAndFillsRepo, TradingControlRepo,
 };
 use pmcopy_engine::storage::postgres::position_ledger::PositionLedger;
-use pmcopy_engine::storage::postgres::risk_repos::AccountLossStateRepo;
+use pmcopy_engine::storage::postgres::risk_repos::{AccountLossStateRepo, DayStartEquity};
 use pmcopy_engine::storage::postgres::{PgPoolConfig, PostgresMigrationRunner};
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
@@ -1094,9 +1095,11 @@ async fn every_cli_command_works_on_postgres_and_a_loopback_venue() {
             ],
             0,
         ),
+        (vec!["pmcopy", "risk", "reset", "--reason", "again"], 1),
+        // The daily limit may stand in the way without a tripped loss stop.
         (
             vec!["pmcopy", "risk", "reset", "--reason", "again", "--rebase"],
-            1,
+            0,
         ),
     ] {
         assert_eq!(
@@ -1180,8 +1183,14 @@ async fn every_cli_command_works_on_postgres_and_a_loopback_venue() {
 ///
 /// It answers every read the live path makes and keeps the bodies of submitted orders.
 struct FakeVenue {
-    /// Submitted orders with the price they were filled at.
-    orders: std::sync::Mutex<Vec<(Value, Decimal)>>,
+    /// Submitted orders with the price they were filled at, and when.
+    orders: std::sync::Mutex<Vec<(Value, Decimal, i64)>>,
+    /// Trades that the user made on the website.
+    by_hand: std::sync::Mutex<Vec<Value>>,
+    /// Outcomes that nobody offers for sale.
+    without_asks: std::sync::Mutex<std::collections::BTreeSet<String>>,
+    /// Shares wanted at the best bid.
+    bid_size: std::sync::Mutex<i64>,
     /// Bid and ask of outcomes that are not at 0.49 / 0.50. `None` stands for an ended market.
     prices: std::sync::Mutex<BTreeMap<String, Option<(Decimal, Decimal)>>>,
     /// Outcomes of resolved markets with their payout.
@@ -1192,6 +1201,8 @@ struct FakeVenue {
     failing: std::sync::Mutex<bool>,
     /// Orders get no answer that says whether they arrived.
     outage: std::sync::Mutex<bool>,
+    /// Orders are matched, but the answer does not come through.
+    lost_answers: std::sync::Mutex<bool>,
     /// How many of the next orders find no match.
     refusals: std::sync::Mutex<u32>,
     /// The price stream is cut and stays away, and every book takes this long.
@@ -1215,6 +1226,10 @@ impl FakeVenue {
     fn for_owner(owner: EvmAddress) -> Self {
         Self {
             orders: std::sync::Mutex::default(),
+            by_hand: std::sync::Mutex::default(),
+            without_asks: std::sync::Mutex::default(),
+            bid_size: std::sync::Mutex::new(500),
+            lost_answers: std::sync::Mutex::default(),
             prices: std::sync::Mutex::default(),
             payouts: std::sync::Mutex::default(),
             unlisted: std::sync::Mutex::default(),
@@ -1345,9 +1360,14 @@ impl FakeVenue {
     }
 
     fn levels(&self, token: &str) -> (Value, Value) {
+        let size = self.bid_size.lock().expect("bid size").to_string();
+        let without_asks = self.without_asks.lock().expect("asks").contains(token);
         match self.price(token) {
+            Some((bid, _)) if without_asks => {
+                (json!([{"price": bid.to_string(), "size": size}]), json!([]))
+            }
             Some((bid, ask)) => (
-                json!([{"price": bid.to_string(), "size": "500"}]),
+                json!([{"price": bid.to_string(), "size": size}]),
                 json!([{"price": ask.to_string(), "size": "500"}]),
             ),
             None => (json!([]), json!([])),
@@ -1559,7 +1579,10 @@ impl FakeVenue {
                     );
                 };
                 let mut orders = self.orders.lock().expect("orders");
-                orders.push((order, price));
+                orders.push((order, price, Utc::now().timestamp()));
+                if *self.lost_answers.lock().expect("answers") {
+                    return (AxumStatusCode::BAD_GATEWAY, axum::Json(json!({})));
+                }
                 json!({
                     "success": true,
                     "orderID": format!("0x{:064x}", orders.len()),
@@ -1707,7 +1730,7 @@ impl FakeVenue {
             .expect("orders")
             .iter()
             .enumerate()
-            .map(|(index, (submitted, price))| {
+            .map(|(index, (submitted, price, at))| {
                 let order = &submitted["order"];
                 let token = order["tokenId"].as_str().expect("token");
                 let size = if order["side"] == "BUY" {
@@ -1727,16 +1750,17 @@ impl FakeVenue {
                     "price": price.to_string(),
                     "fee_rate_bps": "",
                     "status": if failing { "FAILED" } else { "CONFIRMED" },
-                    "match_time": "1765000200",
+                    "match_time": at.to_string(),
                     "transaction_hash": format!("0x{:064x}", index + 1),
                 })
             })
+            .chain(self.by_hand.lock().expect("by hand").iter().cloned())
             .collect()
     }
 
     fn submitted(&self) -> Vec<Value> {
         let orders = self.orders.lock().expect("orders");
-        orders.iter().map(|(order, _)| order.clone()).collect()
+        orders.iter().map(|(order, ..)| order.clone()).collect()
     }
 }
 
@@ -2382,6 +2406,259 @@ async fn an_exit_without_a_buyer_is_made_up_for() {
     bot.venue.set_bid(MARKET, 45);
     bot.wait_for(SHARES, "0.00", "sold to the first one").await;
     bot.engine.shutdown().await.expect("shutdown");
+}
+
+/// Somebody buys and nobody sells: enough to leave, at the price of now and not of the leader.
+#[tokio::test]
+async fn an_exit_needs_a_buyer_and_no_seller() {
+    let bot = Bot::start("live", |trader| trader).await;
+    bot.leader(OrderSide::Buy, MARKET, "a1").await;
+    bot.wait_for(SHARES, "10.00", "copied").await;
+    bot.venue
+        .without_asks
+        .lock()
+        .expect("asks")
+        .insert(MARKET.to_owned());
+    // Below what the leader got, less 8 percent.
+    bot.venue.set_bid(MARKET, 42);
+    tokio::time::sleep(A_PRICE_EXPIRES).await;
+    bot.leader(OrderSide::Sell, MARKET, "b1").await;
+    bot.wait_for(SHARES, "0.00", "sold").await;
+    bot.engine.shutdown().await.expect("shutdown");
+}
+
+/// A copy waits for a price and its trader is stopped meanwhile. It must not leave any more.
+#[tokio::test]
+async fn a_stopped_trader_is_not_copied_from_the_waiting_list() {
+    let bot = Bot::start("live", |trader| trader).await;
+    bot.venue.end_market(MARKET);
+    bot.leader(OrderSide::Buy, MARKET, "a1").await;
+    bot.wait_for_reason("execution_envelope_ready").await;
+    sqlx::query("UPDATE copy_tasks SET status = 'paused'")
+        .execute(&bot.pool)
+        .await
+        .expect("stop the trader");
+    bot.venue.set_bid(MARKET, 49);
+    bot.wait_for_reason("task_not_active").await;
+    let orders = "SELECT COUNT(*)::text FROM orders";
+    assert_eq!(bot.value(orders).await, "0");
+    bot.engine.shutdown().await.expect("shutdown");
+}
+
+/// Two traders of the user follow one leader. The first is done at once, the second waits for a
+/// price: until it is done too, a restart has to bring the trade back.
+#[tokio::test]
+async fn a_trade_is_acknowledged_after_its_last_copy() {
+    let bot = Bot::start("live", |trader| trader).await;
+    let task = CopyTaskRepo::get_task(&bot.pool, "whale")
+        .await
+        .expect("read")
+        .expect("task");
+    let mut done_at_once = task.clone();
+    done_at_once.task_id = "a-first".to_owned();
+    done_at_once.reaction.follow_buys = false;
+    CopyTaskRepo::create_task(&bot.pool, &done_at_once)
+        .await
+        .expect("second task");
+
+    let store = bot._data.path().join("native_detection.sqlite3");
+    let mut store = SqliteDetectionState::open(&store, 1_000).expect("signal store");
+    let mut trade = live_trade(MARKET, "a1", OrderSide::Buy);
+    let (tx_hash, block_hash) = (trade.tx_hash.clone(), trade.block_hash.clone());
+    let seen = MinedActionObservation {
+        action_id: &format!("{tx_hash}:1"),
+        fingerprint: "a1",
+        tx_hash: &tx_hash,
+        block_number: 65_000_000,
+        block_hash: &block_hash,
+        removed: false,
+        recovered: false,
+    };
+    store
+        .journal_signal(seen, &mut trade, Utc::now().timestamp_millis())
+        .expect("journal");
+    let waiting = |store: &mut SqliteDetectionState| store.undelivered(0).expect("read").len();
+    assert_eq!(waiting(&mut store), 1);
+
+    bot.venue.end_market(MARKET);
+    bot.send(trade).await;
+    bot.wait_for_reason("execution_envelope_ready").await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(waiting(&mut store), 1, "one copy is still to be made");
+
+    bot.venue.set_bid(MARKET, 49);
+    bot.wait_for(SHARES, "10.00", "copied").await;
+    assert_eq!(waiting(&mut store), 0);
+    bot.engine.shutdown().await.expect("shutdown");
+}
+
+const LAYERS: &str = "    stop_loss_percent: 40
+    layered_stop_loss:
+      - { trigger_percent: 20, exit_fraction: 0.5 }
+";
+
+/// Half of the copy is to be sold at 20 percent below. Too few buyers take only a part of it.
+/// The rest follows, and no more than that.
+#[tokio::test]
+async fn a_layer_sells_its_share_in_several_steps() {
+    let bot = Bot::start("paper", |trader| {
+        trader
+            .replace("fixed_amount: 5", "fixed_amount: 15")
+            .replace("buy_max_amount: 12.5", "buy_max_amount: 15")
+            .replace("max_per_market: 10", "max_per_market: 0")
+            .replace("    stop_loss_percent: 40\n", LAYERS)
+    })
+    .await;
+    bot.leader(OrderSide::Buy, MARKET, "a1").await;
+    bot.wait_for(SHARES, "30.00", "copied").await;
+
+    *bot.venue.bid_size.lock().expect("bid size") = 8;
+    bot.venue.set_bid(MARKET, 39);
+    let claim = "SELECT COALESCE(layer_claims->>'sl:0', '-') FROM copy_task_risk_lots";
+    bot.wait_for(claim, "7", "8 of 15 are sold").await;
+    *bot.venue.bid_size.lock().expect("bid size") = 500;
+    // The price recovers. The layer was reached, so it is still sold to the end.
+    bot.venue.set_bid(MARKET, 45);
+    bot.wait_for(SHARES, "15.00", "the layer is complete").await;
+    bot.wait_for(claim, "-", "nothing is owed").await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(bot.value(SHARES).await, "15.00", "half stays");
+    bot.engine.shutdown().await.expect("shutdown");
+}
+
+/// Three of ten shares are less than the exchange accepts. The layer sells five, and the full
+/// stop-loss behind it still works.
+#[tokio::test]
+async fn a_layer_below_the_smallest_order_does_not_block_the_stop_loss() {
+    let layers = LAYERS.replace("0.5", "0.3");
+    let bot = Bot::start("live", |trader| {
+        trader.replace("    stop_loss_percent: 40\n", &layers)
+    })
+    .await;
+    bot.leader(OrderSide::Buy, MARKET, "a1").await;
+    bot.wait_for(SHARES, "10.00", "copied").await;
+    bot.venue.set_bid(MARKET, 39);
+    bot.wait_for(SHARES, "5.00", "rounded up").await;
+    bot.venue.set_bid(MARKET, 29);
+    bot.wait_for(SHARES, "0.00", "stopped out").await;
+    bot.engine.shutdown().await.expect("shutdown");
+}
+
+/// Open positions lose more than 10 percent of the account and nothing is sold. That stops new
+/// buys for the day, until the user says that the money was taken out.
+#[tokio::test]
+async fn losses_of_open_positions_count_for_the_daily_limit() {
+    let bot = Bot::start("live", |trader| {
+        trader
+            .replace("fixed_amount: 5", "fixed_amount: 8")
+            .replace("max_per_market: 10", "max_per_market: 0")
+            .replace("    stop_loss_percent: 40\n", "")
+    })
+    .await;
+    *bot.venue.fee_outage.lock().expect("outage") = Some(std::time::Instant::now());
+    let markets: Vec<String> = (1..=4).map(|n| format!("9876543210987654000{n}")).collect();
+    for (index, market) in markets.iter().enumerate() {
+        bot.leader(OrderSide::Buy, market, &format!("a{index}"))
+            .await;
+    }
+    bot.wait_for(SHARES, "64.00", "copied").await;
+    // 64 shares lose 0.40 each: 26 of 200 dollars.
+    for market in &markets {
+        bot.venue.set_bid(market, 10);
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    bot.leader(OrderSide::Buy, "98765432109876540009", "b1")
+        .await;
+    bot.wait_for_reason("account_cap:max_daily_drawdown_reached")
+        .await;
+    assert_eq!(bot.value(FILLS).await, "4");
+
+    DayStartEquity::forget_today(&bot.pool, &bot.wallet, Utc::now())
+        .await
+        .expect("start the day again");
+    bot.leader(OrderSide::Buy, "98765432109876540009", "b2")
+        .await;
+    bot.wait_for(FILLS, "5", "copied again").await;
+    bot.engine.shutdown().await.expect("shutdown");
+}
+
+/// The market resolves while a second buy in it waits for its result. The payout is counted once,
+/// so it has to wait for both.
+#[tokio::test]
+async fn a_market_is_settled_after_its_last_fill() {
+    for mode in ["live", "paper"] {
+        let bot = Bot::start(mode, |trader| trader).await;
+        bot.leader(OrderSide::Buy, MARKET, "a1").await;
+        bot.wait_for(SHARES, "10.00", "copied").await;
+        open_order_in(&bot, MARKET).await;
+        bot.venue.resolve(MARKET, 1);
+        assert_eq!(bot.settle(mode == "paper").await, 0, "{mode}: one is open");
+        sqlx::query("UPDATE orders SET status = 'cancelled' WHERE idempotency_key = 'open'")
+            .execute(&bot.pool)
+            .await
+            .expect("final");
+        assert_eq!(bot.settle(mode == "paper").await, 1, "{mode}");
+        bot.engine.shutdown().await.expect("shutdown");
+    }
+}
+
+async fn open_order_in(bot: &Bot, token: &str) {
+    sqlx::query(
+        "INSERT INTO orders (idempotency_key, user_id, status, matched_total, request_json)
+         VALUES ('open', $1, 'partially_filled', '0', jsonb_build_object('token_id', $2::text))",
+    )
+    .bind(&bot.wallet)
+    .bind(token)
+    .execute(&bot.pool)
+    .await
+    .expect("open order");
+}
+
+/// The answer to an order gets lost. If the order arrived, it is found and booked. If it did not,
+/// an old purchase by hand in the same outcome must not be taken for it.
+#[tokio::test]
+async fn a_lost_order_is_not_mixed_up_with_a_trade_by_hand() {
+    for arrived in [true, false] {
+        let bot = Bot::start("live", |trader| trader).await;
+        bot.venue.by_hand.lock().expect("by hand").push(json!({
+            "id": "by-hand",
+            "taker_order_id": format!("0x{}", "ee".repeat(32)),
+            "market": FakeVenue::condition_of(MARKET),
+            "asset_id": MARKET,
+            "side": "BUY",
+            "trader_side": "TAKER",
+            "size": "7",
+            "price": "0.45",
+            "fee_rate_bps": "",
+            "status": "CONFIRMED",
+            "match_time": (Utc::now().timestamp() - 86_400).to_string(),
+            "transaction_hash": format!("0x{}", "ee".repeat(32)),
+        }));
+        let failure = if arrived {
+            &bot.venue.lost_answers
+        } else {
+            &bot.venue.outage
+        };
+        *failure.lock().expect("failure") = true;
+        bot.leader(OrderSide::Buy, MARKET, "a1").await;
+        let unknown =
+            "SELECT COUNT(*)::text FROM orders WHERE order_id IS NULL AND status LIKE 'submitted%'";
+        bot.wait_for(unknown, "1", "nobody knows").await;
+        *failure.lock().expect("failure") = false;
+        // Two minutes later.
+        sqlx::query("UPDATE order_reservations SET created_at = created_at - 200")
+            .execute(&bot.pool)
+            .await
+            .expect("time passes");
+        bot.wait_for(unknown, "0", "found out").await;
+        if arrived {
+            bot.wait_for(SHARES, "10.00", "booked").await;
+        } else {
+            let ended = "SELECT status || ':' || COALESCE(order_id, '') FROM orders";
+            assert_eq!(bot.value(ended).await, "confirmed_absent:");
+        }
+        bot.engine.shutdown().await.expect("shutdown");
+    }
 }
 
 /// Copies that wait for a seller ask for a price less and less often, and hold up a trade in

@@ -21,11 +21,13 @@ use crate::market_data::service::MarketDataService;
 use crate::market_data::store::{MarketDataSource, MarketFreshnessPolicy, MarketStateStore};
 use crate::math::units::{Bytes32, EvmAddress, OrderSide};
 use crate::policy::domain::CopyTask;
-use crate::policy::protective::{FillRiskLot, ProtectiveExitDecision, ProtectiveExitEngine};
+use crate::policy::protective::{
+    FillRiskLot, PendingLayerExit, ProtectiveExitDecision, ProtectiveExitEngine,
+};
 use crate::risk::SubmissionPurpose;
 use crate::runtime::{
     OWNER_UNAVAILABLE, OrderOwner, has_order_owner, query_follower_owned_shares,
-    resolve_follower_user_id,
+    resolve_follower_user_id, sellable_shares,
 };
 use crate::storage::postgres::locks_and_repos::{CopyTaskRepo, ReservationsRepo};
 use crate::storage::postgres::risk_repos::RiskLotsRepo;
@@ -94,7 +96,7 @@ impl ExitMonitor {
                     ROUND(original_shares, 12)::text AS original_shares,
                     ROUND(entry_price, 12)::text AS entry_price,
                     ROUND(peak_price, 12)::text AS peak_price,
-                    triggered_levels, opened_at,
+                    triggered_levels, layer_claims, opened_at,
                     jsonb_array_length(pending_exits) > 0 AS has_pending_exit
              FROM copy_task_risk_lots
              WHERE status = 'open'
@@ -238,6 +240,9 @@ impl ExitMonitor {
             }
             lot.peak_price = bid;
         }
+        // A layer that is not in the trader file any more owes nothing.
+        lot.pending_exits
+            .retain(|claim| task.protective_risk.has_layer(&claim.level_id));
         let decision = match ProtectiveExitEngine.evaluate(&lot, &task.protective_risk, bid) {
             Ok(decision) if decision.should_exit => decision,
             Ok(_) => return,
@@ -366,13 +371,19 @@ impl ExitMonitor {
         let owned =
             query_follower_owned_shares(&self.pool, &user_id, &lot.market_id, &lot.outcome_id)
                 .await?;
-        let wanted = decision.shares_to_exit.min(owned);
-        let shares = self.sized_for_the_book(&lot.outcome_id, wanted);
-        if shares <= Decimal::ZERO {
+        let held = lot.remaining_shares.min(owned);
+        let smallest = self
+            .market_store
+            .get_tick(&lot.outcome_id)
+            .map_or(Decimal::ZERO, |tick| tick.min_order_size);
+        // A layer below the smallest order is rounded up to it. Refusing it would also hold back
+        // the full stop-loss, which comes after the layers.
+        let Some(wanted) = sellable_shares(decision.shares_to_exit, held, smallest) else {
             return Err(BotError::Risk(
-                "the wallet holds no shares of this lot".into(),
+                "the wallet holds too few shares of this lot".into(),
             ));
-        }
+        };
+        let shares = self.sized_for_the_book(&lot.outcome_id, wanted);
         let lease = self
             .owner
             .lease
@@ -425,8 +436,9 @@ impl ExitMonitor {
                 lot_id: lot.lot_id.clone(),
                 level_id: decision.level_id.clone(),
                 reason: decision.reason.clone(),
-                terminal: decision.terminal,
+                terminal: decision.terminal || wanted >= lot.remaining_shares,
                 requested_shares: shares,
+                target_shares: decision.shares_to_exit,
             }),
             live: self.is_live,
             now,
@@ -454,6 +466,9 @@ fn lot_of(row: &PgRow) -> BotResult<FillRiskLot> {
             .map_err(|error| BotError::Storage(format!("{column} of a lot: {error}")))
     };
     let levels: Value = row.get("triggered_levels");
+    let claims: Value = row.get("layer_claims");
+    let claims: BTreeMap<String, Decimal> = serde_json::from_value(claims)
+        .map_err(|error| BotError::Storage(format!("layer_claims of a lot: {error}")))?;
     Ok(FillRiskLot {
         lot_id: row.get("lot_id"),
         task_id: row.get("task_id"),
@@ -465,7 +480,13 @@ fn lot_of(row: &PgRow) -> BotResult<FillRiskLot> {
         opened_at: row.get::<DateTime<Utc>, _>("opened_at"),
         peak_price: amount("peak_price")?,
         triggered_levels: serde_json::from_value(levels).unwrap_or_default(),
-        pending_exits: Vec::new(),
+        pending_exits: claims
+            .into_iter()
+            .map(|(level_id, remaining_shares)| PendingLayerExit {
+                level_id,
+                remaining_shares,
+            })
+            .collect(),
         retired_exits: Vec::new(),
     })
 }

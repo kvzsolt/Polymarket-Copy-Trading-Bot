@@ -551,11 +551,14 @@ impl OrderReconcileOutcome {
     }
 }
 
+const BOOKING_ATTEMPTS: usize = 3;
+
 /// User-WS + 4-probe REST `ReconciliationService` (sole writer of live fill deltas & reservation release).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ReconciliationService;
 
 impl ReconciliationService {
+    /// Book what `rest_probe` shows on top of what is booked already.
     #[allow(clippy::too_many_arguments)]
     pub async fn reconcile_order(
         &self,
@@ -572,6 +575,53 @@ impl ReconciliationService {
         rest_probe: Option<&FourProbeOrderEvidence>,
         now_epoch: i64,
     ) -> BotResult<OrderReconcileOutcome> {
+        // `pmcopy reconcile` may book the same order at the same moment. The slower one starts over.
+        for _ in 0..BOOKING_ATTEMPTS {
+            if let Some(outcome) = self
+                .reconcile_order_once(
+                    pool,
+                    user_id,
+                    leader_id,
+                    idempotency_key,
+                    venue_order_id,
+                    reservation_id,
+                    admission_id,
+                    condition_id,
+                    token_id,
+                    side,
+                    rest_probe,
+                    now_epoch,
+                )
+                .await?
+            {
+                return Ok(outcome);
+            }
+        }
+        Ok(OrderReconcileOutcome {
+            booked_delta_shares: Decimal::ZERO,
+            terminal_closed: false,
+            reservation_released: false,
+            confirmation_source: "booked_elsewhere",
+        })
+    }
+
+    /// Returns `None` when another pass booked for this order in between.
+    #[allow(clippy::too_many_arguments)]
+    async fn reconcile_order_once(
+        &self,
+        pool: &PgPool,
+        user_id: &str,
+        leader_id: Option<&str>,
+        idempotency_key: &str,
+        venue_order_id: &str,
+        reservation_id: &str,
+        admission_id: Uuid,
+        condition_id: &str,
+        token_id: &str,
+        side: &str,
+        rest_probe: Option<&FourProbeOrderEvidence>,
+        now_epoch: i64,
+    ) -> BotResult<Option<OrderReconcileOutcome>> {
         let ord = OrdersAndFillsRepo::get_order(pool, idempotency_key)
             .await?
             .ok_or_else(|| BotError::Validation(format!("order not found: {idempotency_key}")))?;
@@ -605,12 +655,12 @@ impl ReconciliationService {
                 )
                 .await?;
                 ReservationsRepo::mark_released(pool, user_id, reservation_id, now_epoch).await?;
-                return Ok(OrderReconcileOutcome {
+                return Ok(Some(OrderReconcileOutcome {
                     booked_delta_shares: Decimal::ZERO,
                     terminal_closed: true,
                     reservation_released: true,
                     confirmation_source: "user_wss_order",
-                });
+                }));
             }
             if rest_probe.is_none() {
                 OrdersAndFillsRepo::set_order_status(
@@ -620,23 +670,23 @@ impl ReconciliationService {
                     "reconciliation_required",
                 )
                 .await?;
-                return Ok(OrderReconcileOutcome {
+                return Ok(Some(OrderReconcileOutcome {
                     booked_delta_shares: Decimal::ZERO,
                     terminal_closed: false,
                     reservation_released: false,
                     confirmation_source: "pending_rest",
-                });
+                }));
             }
         }
 
         // 2. Evaluate 4-probe REST confirmation with incremental `AccountedOrderFill` delta math.
         let Some(probe) = rest_probe else {
-            return Ok(OrderReconcileOutcome {
+            return Ok(Some(OrderReconcileOutcome {
                 booked_delta_shares: Decimal::ZERO,
                 terminal_closed: false,
                 reservation_released: false,
                 confirmation_source: "pending_rest",
-            });
+            }));
         };
 
         let prior =
@@ -687,7 +737,7 @@ impl ReconciliationService {
                 None
             };
 
-            OrdersAndFillsRepo::book_reconciled_fill_and_position(
+            let booked = OrdersAndFillsRepo::book_reconciled_fill_and_position(
                 pool,
                 user_id,
                 leader_id,
@@ -696,6 +746,7 @@ impl ReconciliationService {
                 condition_id,
                 token_id,
                 side,
+                prior_matched,
                 bookable_delta,
                 incremental_px,
                 incremental_fee,
@@ -704,6 +755,9 @@ impl ReconciliationService {
                 term_status,
             )
             .await?;
+            if !booked {
+                return Ok(None);
+            }
         } else if terminal_confirmed {
             let term_status = if target_matched.is_zero() || wss_cancel_matched.is_some() {
                 "cancelled"
@@ -735,11 +789,11 @@ impl ReconciliationService {
             released = true;
         }
 
-        Ok(OrderReconcileOutcome {
+        Ok(Some(OrderReconcileOutcome {
             booked_delta_shares: bookable_delta,
             terminal_closed: terminal_confirmed,
             reservation_released: released,
             confirmation_source: "rest_four_probe",
-        })
+        }))
     }
 }

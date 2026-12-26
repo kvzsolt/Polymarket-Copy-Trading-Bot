@@ -101,6 +101,35 @@ pub async fn record_realized_pnl(
     Ok(())
 }
 
+/// Whether an order of `user_id` can still change its position or cash: in one outcome, or in any.
+pub async fn has_open_orders(
+    conn: &mut PgConnection,
+    user_id: &str,
+    token_id: Option<&str>,
+) -> BotResult<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1 FROM orders
+             WHERE LOWER(user_id) = LOWER($1)
+               AND ($2::text IS NULL OR request_json->>'token_id' = $2)
+               AND status NOT IN (
+                   'filled', 'filled_reconciled', 'trade_confirmed', 'confirmed',
+                   'cancelled', 'canceled', 'expired', 'rejected',
+                   'confirmed_absent', 'auto_released_ambiguous',
+                   'terminal_failed', 'submission_failed'
+               )
+         ) OR EXISTS (
+             SELECT 1 FROM order_reservations
+             WHERE user_id = $1 AND status = 'active' AND ($2::text IS NULL OR token_id = $2)
+         )",
+    )
+    .bind(user_id)
+    .bind(token_id)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(storage("look for open orders"))
+}
+
 /// Close the oldest lots of an outcome until no more than the shares of the position are left.
 ///
 /// A position also shrinks outside this bot: the user sells or redeems it on the website.
@@ -166,7 +195,8 @@ impl PositionLedger {
     ///
     /// `credited` says that the payout is cash from now on, as in a paper account. In a live one
     /// the shares stay in the wallet at their final value until they are redeemed. Returns `None`
-    /// when there is nothing to settle or it was settled before.
+    /// when there is nothing to settle, it was settled before, or an order in the outcome has no
+    /// final result yet: an outcome is paid out once, so all its fills have to be booked first.
     pub async fn settle(
         pool: &PgPool,
         user_id: &str,
@@ -178,6 +208,9 @@ impl PositionLedger {
         let mut conn = pool.acquire().await.map_err(storage("settle position"))?;
         let mut tx = conn.begin().await.map_err(storage("settle position"))?;
         PostgresAccountFinancialLock::acquire(&mut tx, user_id).await?;
+        if has_open_orders(&mut tx, user_id, Some(token_id)).await? {
+            return Ok(None);
+        }
         // A position redeemed elsewhere is already gone; then its lots tell size and price.
         let row = sqlx::query(
             "WITH held AS (

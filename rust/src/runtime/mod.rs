@@ -66,7 +66,7 @@ use crate::market_data::service::{MarketDataService, SubscriptionReconciler};
 use crate::market_data::store::MarketStateStore;
 use crate::math::units::{Bytes32, EvmAddress, OrderSide};
 use crate::policy::domain::{
-    CopyTask, SourceTrade, TaskAdmissionContext, TaskDetectionMode, TaskRunMode,
+    CopyTask, CopyTaskStatus, SourceTrade, TaskAdmissionContext, TaskDetectionMode, TaskRunMode,
 };
 use crate::policy::runtime::{CopyTaskRuntimeCoordinator, ExecutableQuote};
 use crate::policy::sizing_v5::CopySizingRequest;
@@ -86,11 +86,11 @@ use crate::signing::presign::PreSignPool;
 use crate::storage::postgres::claim_trading_mode;
 use crate::storage::postgres::extended_repos::{ExtendedCopyTaskRepo, StaleLocksRepo};
 use crate::storage::postgres::locks_and_repos::{
-    AccountOwnerLease, AccountOwnershipRepo, OrdersAndFillsRepo, ReservationsRepo,
+    AccountOwnerLease, AccountOwnershipRepo, CopyTaskRepo, OrdersAndFillsRepo, ReservationsRepo,
     TradingControlRepo,
 };
 use crate::storage::postgres::position_ledger::PositionLedger;
-use crate::storage::postgres::risk_repos::ReentryLocksRepo;
+use crate::storage::postgres::risk_repos::{ReentryLocksRepo, SettledCash};
 use crate::telemetry::{ReadinessTracker, TelemetryEventType, TelemetryHub, build_health_router};
 
 /// How often the venue is told to read the wallet's on-chain allowance again.
@@ -1625,6 +1625,26 @@ async fn run_copy_execution_worker(
             && waiting[at].next_try <= Instant::now()
             && let Some(mut copy) = waiting.remove(at)
         {
+            // The trader file may have changed meanwhile: a stopped trader is not copied any more.
+            match current_task(&ctx, &copy).await {
+                Ok(Some(task)) => copy.task = task,
+                Ok(None) => {
+                    tracing::warn!(task_id = %copy.task.task_id, "waiting copy dropped: trader stopped");
+                    ctx.telemetry.emit(
+                        TelemetryEventType::TradeSkip,
+                        "policy_runtime",
+                        json!({"task_id": copy.task.task_id, "reason": "task_not_active"}),
+                    );
+                    finish_copy(&ctx, &copy);
+                    continue;
+                }
+                Err(error) => {
+                    tracing::error!(%error, "waiting copy waits for the database");
+                    copy.next_try = Instant::now() + WAITING_RETRY;
+                    waiting.insert(at, copy);
+                    continue;
+                }
+            }
             if copy.enriched.condition_id.is_empty() {
                 let task = std::slice::from_ref(&copy.task);
                 copy.enriched = Arc::new(enrich(&ctx, &copy.signal, task).await);
@@ -1644,6 +1664,29 @@ fn next_waiting(waiting: &VecDeque<WaitingCopy>) -> Option<usize> {
                 .any(|earlier| earlier.is_same_outcome(&waiting[at]))
         })
         .min_by_key(|&at| waiting[at].next_try)
+}
+
+/// The task as it is now, or `None` when it does not copy any more.
+async fn current_task(
+    ctx: &CopySignalWorkerContext,
+    copy: &WaitingCopy,
+) -> BotResult<Option<CopyTask>> {
+    let task = CopyTaskRepo::get_task(&ctx.pool, &copy.task.task_id).await?;
+    let leader = copy.signal.leader_wallet.to_lower_hex();
+    Ok(task.filter(|task| {
+        task.status == CopyTaskStatus::Active
+            && runs_here(ctx, task)
+            && task.leader_wallet.eq_ignore_ascii_case(&leader)
+    }))
+}
+
+/// Whether this engine acts for `task`: paper and live tasks belong to their own mode.
+fn runs_here(ctx: &CopySignalWorkerContext, task: &CopyTask) -> bool {
+    match task.trade.run_mode {
+        // Monitor tasks record their decision in every mode and never order.
+        TaskRunMode::Monitor => true,
+        mode => ctx.is_live == (mode == TaskRunMode::Live),
+    }
 }
 
 /// Read the active tasks, however long the database is away.
@@ -1710,11 +1753,7 @@ async fn copies_of_signal(
     let (signal, enriched) = (Arc::new(signal), Arc::new(enriched));
     let copies: VecDeque<WaitingCopy> = matched_tasks
         .into_iter()
-        .filter(|task| match task.trade.run_mode {
-            // Monitor tasks record their decision in every mode and never order.
-            TaskRunMode::Monitor => true,
-            mode => ctx.is_live == (mode == TaskRunMode::Live),
-        })
+        .filter(|task| runs_here(ctx, task))
         .map(|task| WaitingCopy {
             task,
             signal: Arc::clone(&signal),
@@ -1801,10 +1840,13 @@ async fn run_copy(
             json!({"task_id": copy.task.task_id, "error": error}),
         );
     }
-    let is_last = !waiting
-        .iter()
-        .any(|other| Arc::ptr_eq(&other.signal, &copy.signal));
-    if is_last {
+    finish_copy(ctx, &copy);
+}
+
+/// Acknowledge the leader trade with its last copy. Every other copy, waiting or not started yet,
+/// still holds the signal.
+fn finish_copy(ctx: &CopySignalWorkerContext, copy: &WaitingCopy) {
+    if Arc::strong_count(&copy.signal) == 1 {
         acknowledge(ctx, &copy.signal);
     }
 }
@@ -1997,13 +2039,12 @@ async fn evaluate_and_execute_for_task(
     let signal_observed_at = signal_observation_timestamp(signal, now);
     let leader_hex = signal.leader_wallet.to_lower_hex();
 
-    let exec_ref_price = quote_snap.as_ref().map(|q| {
-        if side_str == "BUY" {
-            q.best_ask
-        } else {
-            q.best_bid
-        }
-    });
+    // A sell needs a buyer and nothing else, so it also has a price while nobody offers shares.
+    let exec_ref_price = if is_buy {
+        quote_snap.as_ref().map(|q| q.best_ask)
+    } else {
+        ctx.market_service.best_bid(&signal.token_id)
+    };
     let exec_quote = quote_snap.as_ref().map(|q| ExecutableQuote {
         best_bid: q.best_bid,
         best_ask: q.best_ask,
@@ -2479,61 +2520,25 @@ async fn query_follower_available_usdc(
         let bankroll = cfg.decimal_at(&["paper", "initial_bankroll_usdc"], Decimal::from(1_000));
         return PositionLedger::paper_cash(pool, follower_user, bankroll).await;
     }
-    // Query latest verified cash observation reconciled with confirmed post-observation fills
-    // (`fills.id > covered_fill_id`) and confirmed post-observation external cash movements!
-    let row_opt = sqlx::query(
-        "WITH latest_obs AS (
-             SELECT o.canonical_account_id, a.financial_scope, o.cash_amount,
-                    o.covered_fill_id, o.observed_at, o.collateral_asset
-             FROM trade_account_cash_observations o
-             JOIN trade_accounts a ON a.canonical_account_id = o.canonical_account_id
-             WHERE (LOWER(a.funding_address) = LOWER($1) OR LOWER(a.financial_scope) = LOWER($1))
-               AND o.coverage = 'complete'
-               AND o.cash_amount IS NOT NULL
-             ORDER BY o.financial_revision DESC, o.observed_at DESC
-             LIMIT 1
-         )
-         SELECT GREATEST(
-             lo.cash_amount
-             + COALESCE((
-                 SELECT SUM(
-                     CASE
-                         WHEN UPPER(f.side) = 'SELL' THEN
-                             (ABS(f.size_tokens::numeric) * COALESCE(NULLIF(f.price, '')::numeric, 0::numeric))
-                             - COALESCE(NULLIF(f.fee, '')::numeric, 0::numeric)
-                         WHEN UPPER(f.side) = 'BUY' THEN
-                             -((ABS(f.size_tokens::numeric) * COALESCE(NULLIF(f.price, '')::numeric, 0::numeric))
-                               + COALESCE(NULLIF(f.fee, '')::numeric, 0::numeric))
-                         ELSE 0::numeric
-                     END
-                 )
-                 FROM fills f
-                 WHERE f.user_id = lo.financial_scope AND f.id > lo.covered_fill_id
-             ), 0::numeric)
-             + COALESCE((
-                 SELECT SUM(
-                     CASE
-                         WHEN m.movement_kind IN ('deposit', 'transfer_in') THEN m.amount
-                         ELSE -m.amount
-                     END
-                 )
-                 FROM trade_account_cash_movements m
-                 WHERE m.canonical_account_id = lo.canonical_account_id
-                   AND m.occurred_at > lo.observed_at
-                   AND LOWER(m.collateral_asset) = LOWER(lo.collateral_asset)
-             ), 0::numeric),
-             0::numeric
-         )::text AS cash
-         FROM latest_obs lo",
+    let mut conn = pool
+        .acquire()
+        .await
+        .map_err(|e| BotError::Storage(format!("read available cash: {e}")))?;
+    let account: Option<Uuid> = sqlx::query_scalar(
+        "SELECT canonical_account_id FROM trade_accounts
+         WHERE LOWER(funding_address) = LOWER($1) OR LOWER(financial_scope) = LOWER($1)
+         LIMIT 1",
     )
     .bind(follower_user)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *conn)
     .await
     .map_err(|e| BotError::Storage(format!("read available cash: {e}")))?;
-
+    let cash = match account {
+        Some(account) => SettledCash::read(&mut conn, account).await?,
+        None => None,
+    };
     // Without a reading there is nothing to spend.
-    let cash = row_opt.and_then(|row| Decimal::from_str(&row.get::<String, _>("cash")).ok());
-    Ok(cash.unwrap_or_default().max(Decimal::ZERO))
+    Ok(cash.map_or(Decimal::ZERO, |cash| cash.current_usdc()))
 }
 
 async fn query_leader_pusd_balance(pool: &PgPool, leader_wallet_lc: &str) -> Option<Decimal> {

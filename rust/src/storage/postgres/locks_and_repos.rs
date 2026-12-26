@@ -17,7 +17,9 @@ use uuid::Uuid;
 use crate::error::{BotError, BotResult};
 use crate::policy::codecs::CopyTaskCodec;
 use crate::policy::domain::CopyTask;
-use crate::storage::postgres::position_ledger::{record_realized_pnl, trim_lots_to_positions};
+use crate::storage::postgres::position_ledger::{
+    has_open_orders, record_realized_pnl, trim_lots_to_positions,
+};
 
 /// Canonical per-account financial advisory lock (`account-financial:v1:<scope>`).
 ///
@@ -1117,10 +1119,157 @@ impl Default for AccountedOrderFill {
 pub struct PendingExitRecord<'a> {
     pub lot_id: &'a str,
     pub requested_shares: Decimal,
+    /// What the exit wants to sell in total, however small this order is.
+    pub target_shares: Decimal,
     pub level_id: Option<&'a str>,
     pub reason: &'a str,
     pub terminal: bool,
     pub submitted_at: DateTime<Utc>,
+}
+
+/// The part of a lot that a protective order is selling.
+struct PendingExit {
+    lot_id: String,
+    follower_account: String,
+    task_id: String,
+    leader_wallet: String,
+    market_id: String,
+    level_id: Option<String>,
+    reason: String,
+    terminal: bool,
+    /// What the exit wants to sell in total. A thin book makes the order smaller.
+    target_shares: Decimal,
+}
+
+impl PendingExit {
+    async fn of_order(
+        conn: &mut PgConnection,
+        user_id: &str,
+        venue_order_id: &str,
+        idempotency_key: &str,
+    ) -> BotResult<Option<Self>> {
+        let row = sqlx::query(
+            "SELECT l.lot_id, l.follower_account, l.task_id, l.leader_wallet, l.market_id,
+                    elem->>'level_id' AS level_id,
+                    COALESCE(elem->>'reason', 'stop_loss') AS reason,
+                    COALESCE((elem->>'terminal')::boolean, false) AS terminal,
+                    COALESCE(elem->>'target_shares', elem->>'requested_shares', '0') AS target_shares
+             FROM copy_task_risk_lots l
+             CROSS JOIN LATERAL jsonb_array_elements(COALESCE(l.pending_exits, '[]'::jsonb)) elem
+             WHERE l.follower_account = $1
+               AND (
+                   ($2 <> '' AND elem->>'order_id' = $2)
+                   OR elem->>'idempotency_key' = $3
+               )
+             LIMIT 1
+             FOR UPDATE OF l",
+        )
+        .bind(user_id)
+        .bind(venue_order_id)
+        .bind(idempotency_key)
+        .fetch_optional(conn)
+        .await
+        .map_err(|e| BotError::Storage(format!("lookup pending protective exit failed: {e}")))?;
+        Ok(row.map(|r| Self {
+            lot_id: r.get("lot_id"),
+            follower_account: r.get("follower_account"),
+            task_id: r.get("task_id"),
+            leader_wallet: r.get("leader_wallet"),
+            market_id: r.get("market_id"),
+            level_id: r.get("level_id"),
+            reason: r.get("reason"),
+            terminal: r.get("terminal"),
+            target_shares: Decimal::from_str(&r.get::<String, _>("target_shares"))
+                .unwrap_or(Decimal::ZERO),
+        }))
+    }
+
+    /// Shares still to be sold after `matched`. Orders are cut to hundredths, so less than one is
+    /// nothing.
+    fn outstanding(&self, matched: Decimal) -> Decimal {
+        let rest = self.target_shares - matched;
+        if rest < Decimal::new(1, 2) {
+            Decimal::ZERO
+        } else {
+            rest
+        }
+    }
+
+    /// The order is over: free the lot for the next exit, and remember what the layer still owes.
+    async fn finish(
+        &self,
+        conn: &mut PgConnection,
+        venue_order_id: &str,
+        idempotency_key: &str,
+        matched: Decimal,
+        lock_fill_id: &str,
+    ) -> BotResult<()> {
+        // A layer that sold nothing starts again from its trigger.
+        let level = self.level_id.as_deref().filter(|_| matched > Decimal::ZERO);
+        let outstanding = self.outstanding(matched);
+        sqlx::query(
+            "UPDATE copy_task_risk_lots
+             SET pending_exits = COALESCE(
+                     (SELECT jsonb_agg(elem)
+                      FROM jsonb_array_elements(COALESCE(pending_exits, '[]'::jsonb)) elem
+                      WHERE ($2 = '' OR COALESCE(elem->>'order_id', '') <> $2)
+                        AND COALESCE(elem->>'idempotency_key', '') <> $3),
+                     '[]'::jsonb
+                 ),
+                 triggered_levels = CASE
+                     WHEN $4::text IS NOT NULL AND $5::numeric = 0
+                          AND NOT triggered_levels @> to_jsonb($4::text)
+                     THEN triggered_levels || to_jsonb($4::text)
+                     ELSE triggered_levels
+                 END,
+                 layer_claims = CASE
+                     WHEN $4::text IS NULL THEN layer_claims
+                     WHEN $5::numeric = 0 THEN layer_claims - $4::text
+                     ELSE layer_claims || jsonb_build_object($4::text, $5::text)
+                 END,
+                 updated_at = NOW(),
+                 version = version + 1
+             WHERE lot_id = $1",
+        )
+        .bind(&self.lot_id)
+        .bind(venue_order_id)
+        .bind(idempotency_key)
+        .bind(level)
+        .bind(outstanding.normalize().to_string())
+        .execute(&mut *conn)
+        .await
+        .map_err(|e| BotError::Storage(format!("finish protective exit failed: {e}")))?;
+
+        if !self.terminal || matched <= Decimal::ZERO {
+            return Ok(());
+        }
+        let canonical_reason = match self.reason.as_str() {
+            "stop_loss"
+            | "take_profit"
+            | "trailing_stop"
+            | "layered_stop_loss"
+            | "layered_take_profit" => self.reason.as_str(),
+            r if r.contains("trailing") => "trailing_stop",
+            r if r.contains("take_profit") || r.contains("tp") => "take_profit",
+            _ => "stop_loss",
+        };
+        sqlx::query(
+            "INSERT INTO market_reentry_locks (
+                 follower_account, task_id, leader_wallet, market_id, reason, fill_id, locked_at
+             ) VALUES ($1, $2, $3, $4, $5, $6, NOW())
+             ON CONFLICT (follower_account, task_id, leader_wallet, market_id) DO NOTHING",
+        )
+        .bind(&self.follower_account)
+        .bind(&self.task_id)
+        .bind(self.leader_wallet.to_ascii_lowercase())
+        .bind(&self.market_id)
+        .bind(canonical_reason)
+        .bind(lock_fill_id)
+        .execute(&mut *conn)
+        .await
+        .map_err(|e| BotError::Storage(format!("protective reentry lock insert failed: {e}")))?;
+        Ok(())
+    }
 }
 
 /// Repository for `orders`, `fills`, and `positions`.
@@ -1228,6 +1377,7 @@ impl OrdersAndFillsRepo {
                 "order_id": "",
                 "idempotency_key": idempotency_key,
                 "requested_shares": pe.requested_shares.to_string(),
+                "target_shares": pe.target_shares.to_string(),
                 "level_id": pe.level_id,
                 "reason": pe.reason,
                 "terminal": pe.terminal,
@@ -1390,6 +1540,9 @@ impl OrdersAndFillsRepo {
 
     /// Atomically book a reconciled suffix fill (`dedup_key` idempotent), advance `orders.matched_total`,
     /// and update `positions` (`size_tokens`, `avg_entry_price`) under full lock hierarchy!
+    ///
+    /// `delta_shares` is what came on top of `accounted_before`. Returns `false` and books nothing
+    /// when another pass booked for this order meanwhile: the difference has to be computed again.
     #[allow(clippy::too_many_arguments)]
     pub async fn book_reconciled_fill_and_position(
         pool: &PgPool,
@@ -1400,6 +1553,7 @@ impl OrdersAndFillsRepo {
         condition_id: &str,
         token_id: &str,
         side: &str,
+        accounted_before: Decimal,
         delta_shares: Decimal,
         fill_price: Decimal,
         fee_known: Option<Decimal>,
@@ -1434,6 +1588,30 @@ impl OrdersAndFillsRepo {
             &format!("position:{user_id}:{condition_id}:{token_id}"),
         )
         .await?;
+
+        let ord_row = sqlx::query(
+            "SELECT o.matched_total, o.request_json,
+                    GREATEST(
+                        COALESCE(NULLIF(o.matched_total, '')::numeric, 0),
+                        COALESCE((
+                            SELECT SUM(f.size_tokens::numeric) FROM fills f
+                            WHERE f.user_id = $2 AND f.order_id = $3
+                        ), 0)
+                    )::text AS accounted
+             FROM orders o WHERE o.idempotency_key = $1
+             FOR UPDATE OF o",
+        )
+        .bind(idempotency_key)
+        .bind(user_id)
+        .bind(venue_order_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| BotError::Storage(format!("lock order for matched_total failed: {e}")))?;
+        let accounted = Decimal::from_str(&ord_row.get::<String, _>("accounted"))
+            .map_err(|e| BotError::Storage(format!("accounted shares of an order: {e}")))?;
+        if accounted != accounted_before {
+            return Ok(false);
+        }
 
         let (fee_txt, fee_ev_known, fee_curr): (Option<String>, bool, Option<&str>) =
             match fee_known {
@@ -1472,13 +1650,6 @@ impl OrdersAndFillsRepo {
         };
 
         // Update `orders.matched_total` (and optional terminal status).
-        let ord_row = sqlx::query(
-            "SELECT matched_total, request_json FROM orders WHERE idempotency_key = $1 FOR UPDATE",
-        )
-        .bind(idempotency_key)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(|e| BotError::Storage(format!("lock order for matched_total failed: {e}")))?;
         let prev_matched_s: String = ord_row.get("matched_total");
         let ord_req_json: Option<Value> = ord_row.get("request_json");
         let prev_matched = Decimal::from_str(&prev_matched_s).unwrap_or(Decimal::ZERO);
@@ -1680,41 +1851,9 @@ impl OrdersAndFillsRepo {
             // inside the same transaction; for ordinary non-protective SELLs (copied SELL, manual
             // SELL, close-all), allocate `delta_shares` FIFO across matching open risk lots so
             // leader exposure and protective monitoring stay exact after non-protective closes.
-            if let Some(pe_row) = sqlx::query(
-                "SELECT l.lot_id, l.follower_account, l.task_id, l.leader_wallet, l.market_id,
-                        elem->>'level_id' AS level_id,
-                        COALESCE(elem->>'reason', 'stop_loss') AS reason,
-                        COALESCE((elem->>'terminal')::boolean, false) AS terminal,
-                        COALESCE(elem->>'requested_shares', '0') AS requested_shares
-                 FROM copy_task_risk_lots l
-                 CROSS JOIN LATERAL jsonb_array_elements(COALESCE(l.pending_exits, '[]'::jsonb)) elem
-                 WHERE l.follower_account = $1
-                   AND (
-                       ($2 <> '' AND elem->>'order_id' = $2)
-                       OR elem->>'idempotency_key' = $3
-                   )
-                 LIMIT 1
-                 FOR UPDATE OF l",
-            )
-            .bind(user_id)
-            .bind(venue_order_id)
-            .bind(idempotency_key)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(|e| {
-                BotError::Storage(format!("lookup pending protective exit failed: {e}"))
-            })? {
-                let pe_lot_id: String = pe_row.get("lot_id");
-                let pe_follower: String = pe_row.get("follower_account");
-                let pe_task_id: String = pe_row.get("task_id");
-                let pe_leader: String = pe_row.get("leader_wallet");
-                let pe_market_id: String = pe_row.get("market_id");
-                let pe_level_id: Option<String> = pe_row.get("level_id");
-                let pe_reason: String = pe_row.get("reason");
-                let pe_terminal: bool = pe_row.get("terminal");
-                let pe_req_s: String = pe_row.get("requested_shares");
-                let pe_req_shares = Decimal::from_str(&pe_req_s).unwrap_or(Decimal::ZERO);
-
+            if let Some(exit) =
+                PendingExit::of_order(&mut tx, user_id, venue_order_id, idempotency_key).await?
+            {
                 let exit_px = if fill_price > Decimal::ZERO && fill_price <= Decimal::ONE {
                     fill_price
                 } else {
@@ -1726,14 +1865,10 @@ impl OrdersAndFillsRepo {
                         .filter(|p| *p > Decimal::ZERO && *p <= Decimal::ONE)
                         .unwrap_or(Decimal::new(50, 2))
                 };
-                let level_completed =
-                    terminal_status.is_some() && new_matched >= pe_req_shares;
-                let applied_level = if level_completed {
-                    pe_level_id.as_deref()
-                } else {
-                    None
-                };
-                let exit_fill_id = format!("exit:{pe_lot_id}:fill:{fill_id}");
+                let finished_level = exit.level_id.as_deref().filter(|_| {
+                    terminal_status.is_some() && exit.outstanding(new_matched).is_zero()
+                });
+                let exit_fill_id = format!("exit:{}:fill:{fill_id}", exit.lot_id);
                 let ins_exit = sqlx::query(
                     "INSERT INTO copy_task_protective_exit_fill_ledger (
                          fill_id, lot_id, shares, price, level_id, occurred_at
@@ -1741,10 +1876,10 @@ impl OrdersAndFillsRepo {
                      ON CONFLICT (fill_id) DO NOTHING",
                 )
                 .bind(&exit_fill_id)
-                .bind(&pe_lot_id)
+                .bind(&exit.lot_id)
                 .bind(delta_shares.to_string())
                 .bind(exit_px.to_string())
-                .bind(applied_level)
+                .bind(finished_level)
                 .execute(&mut *tx)
                 .await
                 .map_err(|e| {
@@ -1752,26 +1887,17 @@ impl OrdersAndFillsRepo {
                 })?;
 
                 if ins_exit.rows_affected() == 1 {
-                    let level_arr_json = match applied_level {
-                        Some(lid) => json!([lid]),
-                        None => json!([]),
-                    };
                     sqlx::query(
                         "UPDATE copy_task_risk_lots
                          SET remaining_shares = GREATEST(0::numeric, remaining_shares - $2::numeric),
                              status = CASE WHEN remaining_shares - $2::numeric <= 0 THEN 'closed' ELSE 'open' END,
                              closed_at = CASE WHEN remaining_shares - $2::numeric <= 0 THEN NOW() ELSE NULL END,
-                             triggered_levels = CASE
-                                 WHEN jsonb_array_length($3::jsonb) > 0 THEN triggered_levels || $3::jsonb
-                                 ELSE triggered_levels
-                             END,
                              updated_at = NOW(),
                              version = version + 1
                          WHERE lot_id = $1 AND status = 'open'",
                     )
-                    .bind(&pe_lot_id)
+                    .bind(&exit.lot_id)
                     .bind(delta_shares.to_string())
-                    .bind(level_arr_json)
                     .execute(&mut *tx)
                     .await
                     .map_err(|e| {
@@ -1780,64 +1906,26 @@ impl OrdersAndFillsRepo {
                 }
 
                 if terminal_status.is_some() {
-                    sqlx::query(
-                        "UPDATE copy_task_risk_lots
-                         SET pending_exits = COALESCE(
-                                 (SELECT jsonb_agg(elem)
-                                  FROM jsonb_array_elements(COALESCE(pending_exits, '[]'::jsonb)) elem
-                                  WHERE COALESCE(elem->>'order_id', '') <> $2
-                                    AND COALESCE(elem->>'idempotency_key', '') <> $3),
-                                 '[]'::jsonb
-                             ),
-                             updated_at = NOW(),
-                             version = version + 1
-                         WHERE lot_id = $1",
+                    exit.finish(
+                        &mut tx,
+                        venue_order_id,
+                        idempotency_key,
+                        new_matched,
+                        &exit_fill_id,
                     )
-                    .bind(&pe_lot_id)
-                    .bind(venue_order_id)
-                    .bind(idempotency_key)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(|e| {
-                        BotError::Storage(format!("atomic clear_pending_exit failed: {e}"))
-                    })?;
-
-                    if pe_terminal && new_matched > Decimal::ZERO {
-                        let canonical_reason = match pe_reason.as_str() {
-                            "stop_loss"
-                            | "take_profit"
-                            | "trailing_stop"
-                            | "layered_stop_loss"
-                            | "layered_take_profit" => pe_reason.as_str(),
-                            r if r.contains("trailing") => "trailing_stop",
-                            r if r.contains("take_profit") || r.contains("tp") => "take_profit",
-                            _ => "stop_loss",
-                        };
-                        sqlx::query(
-                            "INSERT INTO market_reentry_locks (
-                                 follower_account, task_id, leader_wallet, market_id, reason, fill_id, locked_at
-                             ) VALUES ($1, $2, $3, $4, $5, $6, NOW())
-                             ON CONFLICT (follower_account, task_id, leader_wallet, market_id) DO NOTHING",
-                        )
-                        .bind(&pe_follower)
-                        .bind(&pe_task_id)
-                        .bind(pe_leader.to_ascii_lowercase())
-                        .bind(&pe_market_id)
-                        .bind(canonical_reason)
-                        .bind(&exit_fill_id)
-                        .execute(&mut *tx)
-                        .await
-                        .map_err(|e| {
-                            BotError::Storage(format!(
-                                "atomic protective reentry lock insert failed: {e}"
-                            ))
-                        })?;
-                    }
+                    .await?;
                 }
             } else if delta_shares > Decimal::ZERO {
                 // Ordinary confirmed SELL (copied SELL, manual SELL, or close-all): decrement
                 // open `copy_task_risk_lots` FIFO (preferring lots matching `leader_id` first)
-                // without creating protective-exit level or reentry-lock records.
+                // without creating protective-exit level or reentry-lock records. A copied SELL
+                // was sized by the shares of its task, so it closes no lot of another one.
+                let task_id = ord_req_json
+                    .as_ref()
+                    .and_then(|v| v.get("task_id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
                 let prefer_leader = leader_id.unwrap_or("").trim().to_ascii_lowercase();
                 let open_lots = sqlx::query(
                     "SELECT lot_id, remaining_shares::text AS rem_s
@@ -1847,6 +1935,7 @@ impl OrdersAndFillsRepo {
                        AND outcome_id = $3
                        AND status = 'open'
                        AND remaining_shares > 0
+                       AND ($5 = '' OR task_id = $5)
                      ORDER BY
                          CASE WHEN $4 <> '' AND LOWER(leader_wallet) = $4 THEN 0 ELSE 1 END,
                          opened_at ASC,
@@ -1857,6 +1946,7 @@ impl OrdersAndFillsRepo {
                 .bind(condition_id)
                 .bind(token_id)
                 .bind(&prefer_leader)
+                .bind(task_id)
                 .fetch_all(&mut *tx)
                 .await
                 .map_err(|e| {
@@ -2130,27 +2220,7 @@ impl OrdersAndFillsRepo {
             return Ok(0);
         }
 
-        let has_unresolved_orders: bool = sqlx::query_scalar(
-            "SELECT EXISTS (
-                 SELECT 1 FROM orders
-                 WHERE LOWER(user_id) = LOWER($1)
-                   AND status NOT IN (
-                       'filled', 'filled_reconciled', 'trade_confirmed', 'confirmed',
-                       'cancelled', 'canceled', 'expired', 'rejected',
-                       'confirmed_absent', 'auto_released_ambiguous',
-                       'terminal_failed', 'submission_failed'
-                   )
-             ) OR EXISTS (
-                 SELECT 1 FROM order_reservations
-                 WHERE user_id = $1 AND status = 'active'
-             )",
-        )
-        .bind(user_id)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(|e| BotError::Storage(format!("check unresolved orders failed: {e}")))?;
-
-        if has_unresolved_orders {
+        if has_open_orders(&mut tx, user_id, None).await? {
             tx.rollback().await.ok();
             return Ok(0);
         }
@@ -2505,109 +2575,18 @@ impl OrdersAndFillsRepo {
             let venue_oid: String = ord.get::<Option<String>, _>("order_id").unwrap_or_default();
             let matched_s: String = ord.get("matched_total");
             let matched_total = Decimal::from_str(&matched_s).unwrap_or(Decimal::ZERO);
-
-            if let Some(pe_row) = sqlx::query(
-                "SELECT l.lot_id, l.follower_account, l.task_id, l.leader_wallet, l.market_id,
-                        elem->>'level_id' AS level_id,
-                        COALESCE(elem->>'reason', 'stop_loss') AS reason,
-                        COALESCE((elem->>'terminal')::boolean, false) AS terminal,
-                        COALESCE(elem->>'requested_shares', '0') AS requested_shares
-                 FROM copy_task_risk_lots l
-                 CROSS JOIN LATERAL jsonb_array_elements(COALESCE(l.pending_exits, '[]'::jsonb)) elem
-                 WHERE l.follower_account = $1
-                   AND (
-                       ($2 <> '' AND elem->>'order_id' = $2)
-                       OR elem->>'idempotency_key' = $3
-                   )
-                 LIMIT 1
-                 FOR UPDATE OF l",
-            )
-            .bind(user_id)
-            .bind(&venue_oid)
-            .bind(idempotency_key)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(|e| {
-                BotError::Storage(format!("lookup pending exit on terminal status failed: {e}"))
-            })? {
-                let pe_lot_id: String = pe_row.get("lot_id");
-                let pe_follower: String = pe_row.get("follower_account");
-                let pe_task_id: String = pe_row.get("task_id");
-                let pe_leader: String = pe_row.get("leader_wallet");
-                let pe_market_id: String = pe_row.get("market_id");
-                let pe_level_id: Option<String> = pe_row.get("level_id");
-                let pe_reason: String = pe_row.get("reason");
-                let pe_terminal: bool = pe_row.get("terminal");
-                let pe_req_s: String = pe_row.get("requested_shares");
-                let pe_req_shares = Decimal::from_str(&pe_req_s).unwrap_or(Decimal::ZERO);
-
-                let level_arr_json = match pe_level_id.as_deref() {
-                    Some(lid) if matched_total > Decimal::ZERO && matched_total >= pe_req_shares => {
-                        json!([lid])
-                    }
-                    _ => json!([]),
-                };
-                sqlx::query(
-                    "UPDATE copy_task_risk_lots
-                     SET pending_exits = COALESCE(
-                             (SELECT jsonb_agg(elem)
-                              FROM jsonb_array_elements(COALESCE(pending_exits, '[]'::jsonb)) elem
-                              WHERE ($2 = '' OR COALESCE(elem->>'order_id', '') <> $2)
-                                AND COALESCE(elem->>'idempotency_key', '') <> $3),
-                             '[]'::jsonb
-                         ),
-                         triggered_levels = CASE
-                             WHEN jsonb_array_length($4::jsonb) > 0
-                                  AND NOT (triggered_levels @> $4::jsonb)
-                             THEN triggered_levels || $4::jsonb
-                             ELSE triggered_levels
-                         END,
-                         updated_at = NOW(),
-                         version = version + 1
-                     WHERE lot_id = $1",
+            if let Some(exit) =
+                PendingExit::of_order(&mut tx, user_id, &venue_oid, idempotency_key).await?
+            {
+                let lock_fill_id = format!("exit:{}:{idempotency_key}", exit.lot_id);
+                exit.finish(
+                    &mut tx,
+                    &venue_oid,
+                    idempotency_key,
+                    matched_total,
+                    &lock_fill_id,
                 )
-                .bind(&pe_lot_id)
-                .bind(&venue_oid)
-                .bind(idempotency_key)
-                .bind(level_arr_json)
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| {
-                    BotError::Storage(format!("clear pending exit on terminal status failed: {e}"))
-                })?;
-
-                if pe_terminal && matched_total > Decimal::ZERO {
-                    let canonical_reason = match pe_reason.as_str() {
-                        "stop_loss"
-                        | "take_profit"
-                        | "trailing_stop"
-                        | "layered_stop_loss"
-                        | "layered_take_profit" => pe_reason.as_str(),
-                        r if r.contains("trailing") => "trailing_stop",
-                        r if r.contains("take_profit") || r.contains("tp") => "take_profit",
-                        _ => "stop_loss",
-                    };
-                    let lock_fill_id = format!("exit:{pe_lot_id}:{idempotency_key}");
-                    sqlx::query(
-                        "INSERT INTO market_reentry_locks (
-                             follower_account, task_id, leader_wallet, market_id, reason, fill_id, locked_at
-                         ) VALUES ($1, $2, $3, $4, $5, $6, NOW())
-                         ON CONFLICT (follower_account, task_id, leader_wallet, market_id) DO NOTHING",
-                    )
-                    .bind(&pe_follower)
-                    .bind(&pe_task_id)
-                    .bind(pe_leader.to_ascii_lowercase())
-                    .bind(&pe_market_id)
-                    .bind(canonical_reason)
-                    .bind(&lock_fill_id)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(|e| {
-                        BotError::Storage(format!(
-                            "reentry lock on terminal protective exit failed: {e}"
-                        ))
-                    })?;
-                }
+                .await?;
             }
         }
 

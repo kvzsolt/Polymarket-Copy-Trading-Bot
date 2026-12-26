@@ -3,7 +3,7 @@
 //! `FeeReservationEngine`, `TradingPermissionService`, `ReconciliationService`, and
 //! `AmbiguousSubmissionRecoveryService`.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -55,8 +55,8 @@ use crate::storage::postgres::locks_and_repos::{
     PendingExitRecord, PostgresAccountFinancialLock, ReservationsRepo,
 };
 use crate::storage::postgres::risk_repos::{
-    AccountExposureRepo, AccountLossStateRepo, ReentryLocksRepo, RiskLotsRepo,
-    TradingAccountControlRepo,
+    AccountExposureRepo, AccountLossStateRepo, DayStartEquity, ReentryLocksRepo, RiskLotsRepo,
+    SettledCash, TradingAccountControlRepo,
 };
 
 /// What was read about the held positions before the account is locked for a BUY.
@@ -111,6 +111,8 @@ pub struct ProtectiveExitLink {
     pub reason: String,
     pub terminal: bool,
     pub requested_shares: Decimal,
+    /// What the exit wants to sell in total. A thin book makes the order smaller.
+    pub target_shares: Decimal,
 }
 
 /// Complete input context for `ExecutionCoordinator::execute_copy_order`.
@@ -632,6 +634,19 @@ impl ExecutionCoordinator {
 
             let mut downstream_rejection: Option<BotError> = None;
             if let Some(ref admission) = self.account_risk_admission {
+                let day_start = DayStartEquity::of_today(
+                    &mut tx,
+                    &req.user_id,
+                    req.now,
+                    equity_est,
+                    exp_snap.net_contributions_usdc,
+                )
+                .await?;
+                // A refused buy keeps it as well, or a loss would become the start of the day.
+                loss_state_persisted = true;
+                let loss_of_today = day_start
+                    .loss(equity_est, exp_snap.net_contributions_usdc)
+                    .max(exp_snap.daily_realized_loss_usdc);
                 let headroom = AccountRiskCaps.evaluate(
                     equity_est,
                     free_cash,
@@ -641,8 +656,8 @@ impl ExecutionCoordinator {
                     exp_snap.market_exposure_usdc,
                     exp_snap.category_exposure_usdc,
                     exp_snap.leader_exposure_usdc,
-                    exp_snap.daily_realized_loss_usdc,
-                    None,
+                    loss_of_today,
+                    Some(day_start.equity_usdc),
                 );
                 if !headroom.allow {
                     downstream_rejection =
@@ -1223,6 +1238,7 @@ impl ExecutionCoordinator {
             .map(|pe| PendingExitRecord {
                 lot_id: pe.lot_id.as_str(),
                 requested_shares: pe.requested_shares,
+                target_shares: pe.target_shares,
                 level_id: pe.level_id.as_deref(),
                 reason: pe.reason.as_str(),
                 terminal: pe.terminal,
@@ -2045,6 +2061,7 @@ impl VenueReconciler {
                         &side,
                         &req_json,
                         maker_opt,
+                        r.get("placed_at"),
                         now_epoch,
                     )
                     .await?;
@@ -2171,15 +2188,7 @@ impl VenueReconciler {
                 expanded.iter().collect()
             };
             for f in legs {
-                let linked = f
-                    .order_id
-                    .as_deref()
-                    .is_some_and(|oid| oid.eq_ignore_ascii_case(venue_order_id))
-                    || f.taker_order_id
-                        .as_deref()
-                        .is_some_and(|oid| oid.eq_ignore_ascii_case(venue_order_id))
-                    || assoc_ids.contains(f.trade_id.as_str());
-                if !linked {
+                if !belongs_to_order(f, venue_order_id, &assoc_ids) {
                     continue;
                 }
                 let st_uc = f.status.trim().to_ascii_uppercase();
@@ -2281,6 +2290,7 @@ impl VenueReconciler {
         side: &str,
         request_json: &Value,
         maker_address: Option<&str>,
+        placed_at: i64,
         now_epoch: i64,
     ) -> BotResult<AmbiguousScanObservation> {
         let (cond_filter, asset_filter) = if !condition_id.is_empty() && !token_id.is_empty() {
@@ -2329,13 +2339,25 @@ impl VenueReconciler {
                 }
             }
         }
+        // The wallet may have traded the same outcome before, or by hand. Only what fits the time,
+        // the price and the size of the lost order can be its result.
+        let mut unproven_fill = false;
         if let Ok(ref fills) = fills_res {
-            for f in fills {
-                if f.side == expected_side
-                    && (token_id.is_empty() || f.asset_id == token_id)
-                    && let Some(ref oid) = f.taker_order_id
-                {
-                    candidate_ids.insert(oid.clone());
+            let of_token: Vec<&ClobTradeFill> = fills
+                .iter()
+                .filter(|f| {
+                    f.side == expected_side && (token_id.is_empty() || f.asset_id == token_id)
+                })
+                .collect();
+            for (order_id, fit) in
+                fits_of_lost_order(&of_token, expected_shares, expected_px, placed_at)
+            {
+                match fit {
+                    LostOrderFit::Matches => {
+                        candidate_ids.insert(order_id);
+                    }
+                    LostOrderFit::NoTime => unproven_fill = true,
+                    LostOrderFit::Different => {}
                 }
             }
         }
@@ -2354,8 +2376,8 @@ impl VenueReconciler {
             }
         }
 
-        let no_unbound_candidates = unbound_candidates.is_empty();
-        let matched_venue_order_id = if unbound_candidates.len() == 1 {
+        let no_unbound_candidates = unbound_candidates.is_empty() && !unproven_fill;
+        let matched_venue_order_id = if unbound_candidates.len() == 1 && !unproven_fill {
             unbound_candidates.into_iter().next()
         } else {
             None
@@ -2397,22 +2419,25 @@ impl VenueReconciler {
         let balance_consistent = match self.gateway.get_collateral_balance_usdc(3, now_epoch).await
         {
             Ok(Some(remote_cash)) => {
-                let expected_cash_opt: Option<String> = sqlx::query_scalar(
-                    "SELECT o.cash_amount::text
-                     FROM trade_account_cash_observations o
-                     JOIN trade_accounts a ON a.canonical_account_id = o.canonical_account_id
-                     WHERE a.financial_scope = $1
-                       AND o.coverage = 'complete'
-                       AND o.cash_amount IS NOT NULL
-                     ORDER BY o.observed_at DESC
-                     LIMIT 1",
+                // The reading from before the lost order, plus everything booked since. A newer one
+                // could contain the lost order already and would always look consistent.
+                let mut conn = self
+                    .pool
+                    .acquire()
+                    .await
+                    .map_err(|e| BotError::Storage(format!("acquire cash check conn: {e}")))?;
+                let account: Option<Uuid> = sqlx::query_scalar(
+                    "SELECT canonical_account_id FROM trade_accounts WHERE financial_scope = $1",
                 )
                 .bind(user_id)
-                .fetch_optional(&*self.pool)
+                .fetch_optional(&mut *conn)
                 .await
-                .unwrap_or(None);
-
-                match expected_cash_opt.and_then(|s| Decimal::from_str(&s).ok()) {
+                .map_err(|e| BotError::Storage(format!("look up account for cash check: {e}")))?;
+                let expected_cash = match account {
+                    Some(account) => SettledCash::read(&mut conn, account).await?,
+                    None => None,
+                };
+                match expected_cash.map(|cash| cash.current_usdc()) {
                     Some(expected_cash) => {
                         let expected_notional = expected_shares
                             .zip(expected_px)
@@ -2446,6 +2471,101 @@ impl VenueReconciler {
     }
 }
 
+fn is_maker(fill: &ClobTradeFill) -> bool {
+    fill.trader_side
+        .as_deref()
+        .is_some_and(|role| role.eq_ignore_ascii_case("MAKER"))
+}
+
+/// The order of this wallet that `fill` belongs to, if the venue names it. For a maker the taker
+/// is a stranger.
+fn order_of_wallet(fill: &ClobTradeFill) -> Option<&str> {
+    let taker = fill.taker_order_id.as_deref().filter(|_| !is_maker(fill));
+    fill.order_id.as_deref().or(taker)
+}
+
+/// Whether `leg` is a fill of `venue_order_id`; `associated` are the trades the venue lists for it.
+fn belongs_to_order(
+    leg: &ClobTradeFill,
+    venue_order_id: &str,
+    associated: &BTreeSet<&str>,
+) -> bool {
+    match order_of_wallet(leg) {
+        Some(order_id) => order_id.eq_ignore_ascii_case(venue_order_id),
+        // One trade can fill several orders of the wallet. Only a trade that does not say which
+        // ones is linked by its own id.
+        None => leg.maker_orders.is_empty() && associated.contains(leg.trade_id.as_str()),
+    }
+}
+
+/// How the fills of one venue order fit an order whose answer was lost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LostOrderFit {
+    Matches,
+    /// Price and size fit, but the venue gave no time.
+    NoTime,
+    Different,
+}
+
+/// The lost order was matched at once or never. The clocks may differ by a minute.
+const LOST_ORDER_EARLIEST: i64 = -60;
+const LOST_ORDER_LATEST: i64 = 300;
+
+/// Compare every order of the wallet in `fills` with the lost one.
+///
+/// `shares` and `limit` are those of the lost order; nothing is known about it without them.
+fn fits_of_lost_order(
+    fills: &[&ClobTradeFill],
+    shares: Option<Decimal>,
+    limit: Option<Decimal>,
+    placed_at: i64,
+) -> BTreeMap<String, LostOrderFit> {
+    let mut orders: BTreeMap<String, Vec<&ClobTradeFill>> = BTreeMap::new();
+    for fill in fills {
+        // The bot leaves no order resting, so a fill as a maker is not its own.
+        if let Some(order_id) = order_of_wallet(fill)
+            && !is_maker(fill)
+        {
+            orders.entry(order_id.to_owned()).or_default().push(fill);
+        }
+    }
+    let cent = Decimal::new(1, 2);
+    let fit = |fills: &[&ClobTradeFill]| {
+        let (Some(shares), Some(limit)) = (shares, limit) else {
+            return LostOrderFit::NoTime;
+        };
+        let size: Decimal = fills.iter().map(|f| f.size).sum();
+        let paid: Decimal = fills.iter().map(|f| f.size * f.price).sum();
+        let fits = fills.iter().all(|f| match f.side {
+            OrderSide::Buy => f.price <= limit,
+            OrderSide::Sell => f.price >= limit,
+        }) && match fills.first().map(|f| f.side) {
+            // A buy spends a fixed amount, so a better price gives more shares.
+            Some(OrderSide::Buy) => paid <= shares * limit + cent,
+            _ => size <= shares + cent,
+        };
+        if !fits {
+            return LostOrderFit::Different;
+        }
+        let mut seen = LostOrderFit::Matches;
+        for fill in fills {
+            let Some(at) = fill.match_time.and_then(|at| i64::try_from(at).ok()) else {
+                seen = LostOrderFit::NoTime;
+                continue;
+            };
+            let at = if at > 10_000_000_000 { at / 1000 } else { at };
+            if !(LOST_ORDER_EARLIEST..=LOST_ORDER_LATEST).contains(&(at - placed_at)) {
+                return LostOrderFit::Different;
+            }
+        }
+        seen
+    };
+    orders
+        .into_iter()
+        .map(|(order_id, fills)| (order_id, fit(&fills)))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::PermissionsExt;
@@ -2469,6 +2589,88 @@ mod tests {
         ExtendedCopyTaskRepo, LeaderSellSafetyScopeRepo, PgPoolConfig, PostgresMigrationRunner,
         StaleLocksRepo, TaskListFilter,
     };
+
+    fn leg(order_id: Option<&str>, taker: &str, role: &str) -> ClobTradeFill {
+        ClobTradeFill {
+            trade_id: "trade".into(),
+            order_id: order_id.map(str::to_owned),
+            taker_order_id: Some(taker.into()),
+            market: "0xc".into(),
+            asset_id: "1".into(),
+            side: OrderSide::Buy,
+            trader_side: Some(role.into()),
+            maker_address: None,
+            owner: None,
+            size: Decimal::from(10),
+            price: Decimal::new(50, 2),
+            fee_rate_bps: None,
+            fee: None,
+            fee_currency: None,
+            bucket_index: None,
+            status: "CONFIRMED".into(),
+            match_time: Some(1_000_005),
+            transaction_hash: None,
+            maker_orders: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_leg_counts_for_its_own_order_only() {
+        let trade = BTreeSet::from(["trade"]);
+        // One trade filled two resting orders of the wallet.
+        let of_a = leg(Some("0xa"), "0xstranger", "MAKER");
+        assert!(belongs_to_order(&of_a, "0xA", &trade));
+        assert!(!belongs_to_order(&of_a, "0xb", &trade));
+        assert!(!belongs_to_order(&of_a, "0xstranger", &trade));
+
+        let taker = leg(None, "0xa", "TAKER");
+        assert!(belongs_to_order(&taker, "0xa", &BTreeSet::new()));
+        assert!(!belongs_to_order(&taker, "0xb", &trade));
+
+        // The venue names no order at all.
+        let unnamed = leg(None, "0xstranger", "MAKER");
+        assert!(belongs_to_order(&unnamed, "0xb", &trade));
+        assert!(!belongs_to_order(&unnamed, "0xb", &BTreeSet::new()));
+    }
+
+    #[test]
+    fn only_a_fitting_trade_is_the_result_of_a_lost_order() {
+        let fit = |fill: ClobTradeFill| {
+            let limit = Some(Decimal::new(54, 2));
+            fits_of_lost_order(&[&fill], Some(Decimal::from(10)), limit, 1_000_000).remove("0xa")
+        };
+        let fill = || leg(None, "0xa", "TAKER");
+        assert_eq!(fit(fill()), Some(LostOrderFit::Matches));
+        // Five dollars at a better price buy more shares.
+        let cheaper = ClobTradeFill {
+            size: Decimal::from(13),
+            price: Decimal::new(40, 2),
+            ..fill()
+        };
+        assert_eq!(fit(cheaper), Some(LostOrderFit::Matches));
+
+        let earlier = ClobTradeFill {
+            match_time: Some(900_000),
+            ..fill()
+        };
+        assert_eq!(fit(earlier), Some(LostOrderFit::Different));
+        let too_dear = ClobTradeFill {
+            price: Decimal::new(55, 2),
+            ..fill()
+        };
+        assert_eq!(fit(too_dear), Some(LostOrderFit::Different));
+        let too_big = ClobTradeFill {
+            size: Decimal::from(20),
+            ..fill()
+        };
+        assert_eq!(fit(too_big), Some(LostOrderFit::Different));
+        let timeless = ClobTradeFill {
+            match_time: None,
+            ..fill()
+        };
+        assert_eq!(fit(timeless), Some(LostOrderFit::NoTime));
+        assert_eq!(fit(leg(Some("0xa"), "0xstranger", "MAKER")), None);
+    }
 
     struct TestPg {
         _dir: TempDir,
@@ -3351,6 +3553,7 @@ mod tests {
             &cond_id,
             tok_e2e,
             "SELL",
+            Decimal::ZERO,
             Decimal::from(100),
             Decimal::new(20, 2),
             None,
@@ -3589,6 +3792,7 @@ mod tests {
                 &cond_id,
                 tok_held,
                 "SELL",
+                Decimal::ZERO,
                 Decimal::from(300),
                 Decimal::new(50, 2),
                 Some(Decimal::ZERO),

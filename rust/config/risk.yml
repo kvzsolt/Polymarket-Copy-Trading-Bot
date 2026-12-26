@@ -15,7 +15,8 @@ balance_policy_reserve_floor: 35
 balance_policy_hard_cap_pct: 0.05
 balance_policy_hard_cap_ceiling: 17.5
 
-# Loss of today, in percent of the equity, that stops new buys until tomorrow.
+# Loss of today, open positions included, that stops new buys until tomorrow (UTC). In percent of
+# the equity at the first buy of the day.
 max_daily_drawdown_pct: 10
 # The loss stop. It blocks new buys after this realized loss in one day, or after this fall from
 # the highest equity, and it stays until `pmcopy risk reset`. Sells and stop-losses go on.

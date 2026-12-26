@@ -82,12 +82,13 @@ Live mode sends real orders with real money.
 | What | Blocks | How to clear it |
 |---|---|---|
 | `pmcopy trading pause --reason ...` | new buys and copied sells | `pmcopy trading resume` |
-| Daily drawdown (`max_daily_drawdown_pct`) | new buys | by itself, the next day |
+| Daily drawdown (`max_daily_drawdown_pct`) | new buys | by itself, the next day (UTC) |
 | Loss stop (`daily_realized_net_loss_cap_usdc`, `mark_drawdown_cap_usdc`) | new buys | `pmcopy risk reset --reason ...` |
 | `app.kill_switch: true` | everything, also stop-losses | set it to `false` and restart |
 
-The bot cannot tell a withdrawal from a loss. After taking money out, run
-`pmcopy risk reset --rebase --reason "withdrawal"` if the loss stop has tripped.
+The daily drawdown is measured from the first buy of the day and includes the losses of open
+positions. The bot cannot tell a withdrawal from a loss. If one of the two limits blocks buys after
+you took money out, run `pmcopy risk reset --rebase --reason "withdrawal"`.
 
 ## Commands
 

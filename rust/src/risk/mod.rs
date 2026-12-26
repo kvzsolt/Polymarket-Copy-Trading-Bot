@@ -233,6 +233,13 @@ impl AccountRiskCaps {
             .unwrap_or(equity_usdc);
         let max_daily_loss =
             Decimal::new(25, 1).max(day_start * limits.max_drawdown_percent / Decimal::from(100));
+        if daily_loss_usdc >= max_daily_loss {
+            return RiskHeadroom {
+                allow: false,
+                reason: "max_daily_drawdown_reached",
+                cap_notional_usdc: Decimal::ZERO,
+            };
+        }
         let cap = hard_cap
             .min(Decimal::ZERO.max(limits.max_market_usdc - market_exposure_usdc))
             .min(Decimal::ZERO.max(limits.max_category_usdc - category_exposure_usdc))

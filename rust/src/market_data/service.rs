@@ -168,6 +168,16 @@ impl MarketDataService {
             .await
     }
 
+    /// The highest price somebody pays now, if the stored book is current.
+    #[must_use]
+    pub fn best_bid(&self, token_id: &str) -> Option<Decimal> {
+        self.store
+            .get_executable_bid_depth(token_id, &self.freshness_policy, Instant::now())
+            .ok()?
+            .first()
+            .map(|level| level.price)
+    }
+
     /// Read or hydrate validated `TickSnapshot` (`tick_size`, `min_order_size`, `neg_risk`).
     pub async fn get_or_hydrate_tick(
         &self,

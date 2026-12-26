@@ -12,7 +12,7 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::postgres::PgPool;
+use sqlx::postgres::{PgConnection, PgPool};
 use sqlx::{Acquire, Row};
 use uuid::Uuid;
 
@@ -20,6 +20,7 @@ use crate::error::{BotError, BotResult};
 use crate::policy::protective::{FillRiskLot, ProtectiveRiskPolicy};
 use crate::risk::{AccountLossPolicy, AccountLossState, NewBuyLossAuthority};
 use crate::storage::postgres::locks_and_repos::PostgresAccountFinancialLock;
+use crate::storage::postgres::position_ledger::has_open_orders;
 
 fn parse_dec(raw: &str) -> Decimal {
     Decimal::from_str_exact(raw.trim())
@@ -1177,6 +1178,148 @@ pub struct AccountExposureSnapshot {
     pub cash_change_since_observation: Decimal,
 }
 
+/// Cash of a live account: a reading of the wallet plus everything booked since.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettledCash {
+    pub observed_usdc: Decimal,
+    pub change_since_usdc: Decimal,
+    pub covered_fill_id: i64,
+    pub collateral_asset: String,
+    /// When the wallet was read last. That can be later than the reading used here.
+    pub read_at: DateTime<Utc>,
+}
+
+/// How much older than the newest reading the one without open orders may be.
+const SETTLED_READING_MAX_AGE_SECONDS: i32 = 600;
+
+impl SettledCash {
+    /// Read the cash of `account`, or `None` before the first reading.
+    ///
+    /// While an order is open, nobody can tell whether a reading already contains it, and booking
+    /// its fill would count the money twice. So the last reading without open orders is the base.
+    /// An order that stays open for long must not freeze the cash: then the newest reading counts.
+    pub async fn read(conn: &mut PgConnection, account: Uuid) -> BotResult<Option<Self>> {
+        let row = sqlx::query(
+            "WITH newest AS (
+                 SELECT cash_amount, covered_fill_id, collateral_asset, observed_at
+                 FROM trade_account_cash_observations
+                 WHERE canonical_account_id = $1 AND cash_amount IS NOT NULL
+                 ORDER BY financial_revision DESC
+                 LIMIT 1
+             ), settled AS (
+                 SELECT cash_amount, covered_fill_id, collateral_asset, observed_at
+                 FROM trade_account_cash_observations
+                 WHERE canonical_account_id = $1 AND coverage = 'complete'
+                 ORDER BY financial_revision DESC
+                 LIMIT 1
+             ), base AS (
+                 SELECT reading.*, (SELECT observed_at FROM newest) AS read_at
+                 FROM (
+                     SELECT s.*, 0 AS rank FROM settled s JOIN newest n
+                         ON s.observed_at >= n.observed_at - make_interval(secs => $2)
+                     UNION ALL
+                     SELECT *, 1 AS rank FROM newest
+                 ) reading
+                 ORDER BY rank
+                 LIMIT 1
+             )
+             SELECT b.cash_amount::text AS observed, b.covered_fill_id, b.collateral_asset, b.read_at,
+                    (COALESCE((
+                         SELECT SUM(
+                             CASE UPPER(f.side) WHEN 'SELL' THEN 1 WHEN 'BUY' THEN -1 ELSE 0 END
+                                 * ABS(f.size_tokens::numeric) * COALESCE(NULLIF(f.price, '')::numeric, 0)
+                             - CASE WHEN UPPER(f.side) IN ('BUY', 'SELL')
+                                    THEN COALESCE(NULLIF(f.fee, '')::numeric, 0) ELSE 0 END
+                         )
+                         FROM fills f
+                         JOIN trade_accounts a ON a.financial_scope = f.user_id
+                         WHERE a.canonical_account_id = $1 AND f.id > b.covered_fill_id
+                     ), 0)
+                     + COALESCE((
+                         SELECT SUM(
+                             CASE WHEN m.movement_kind IN ('deposit', 'transfer_in')
+                                  THEN m.amount ELSE -m.amount END
+                         )
+                         FROM trade_account_cash_movements m
+                         WHERE m.canonical_account_id = $1 AND m.occurred_at > b.observed_at
+                           AND LOWER(m.collateral_asset) = LOWER(b.collateral_asset)
+                     ), 0))::text AS change
+             FROM base b",
+        )
+        .bind(account)
+        .bind(SETTLED_READING_MAX_AGE_SECONDS)
+        .fetch_optional(conn)
+        .await
+        .map_err(|e| BotError::Storage(format!("read account cash failed: {e}")))?;
+        Ok(row.map(|r| Self {
+            observed_usdc: parse_dec(&r.get::<String, _>("observed")),
+            change_since_usdc: parse_dec(&r.get::<String, _>("change")),
+            covered_fill_id: r.get("covered_fill_id"),
+            collateral_asset: r.get("collateral_asset"),
+            read_at: r.get("read_at"),
+        }))
+    }
+
+    #[must_use]
+    pub fn current_usdc(&self) -> Decimal {
+        (self.observed_usdc.max(Decimal::ZERO) + self.change_since_usdc).max(Decimal::ZERO)
+    }
+}
+
+/// What an account was worth when its UTC day began, for the daily drawdown limit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DayStartEquity {
+    pub equity_usdc: Decimal,
+    pub net_contributions_usdc: Decimal,
+}
+
+impl DayStartEquity {
+    /// Return the first equity seen today. `now` becomes it when there is none yet.
+    pub async fn of_today(
+        conn: &mut PgConnection,
+        user_id: &str,
+        now: DateTime<Utc>,
+        equity_usdc: Decimal,
+        net_contributions_usdc: Decimal,
+    ) -> BotResult<Self> {
+        let row = sqlx::query(
+            "INSERT INTO account_day_start_equity (user_id, day, equity, net_contributions)
+             VALUES ($1, $2, $3::numeric, $4::numeric)
+             ON CONFLICT (user_id, day) DO UPDATE SET equity = account_day_start_equity.equity
+             RETURNING equity::text AS equity, net_contributions::text AS net_contributions",
+        )
+        .bind(user_id)
+        .bind(now.date_naive())
+        .bind(equity_usdc.to_string())
+        .bind(net_contributions_usdc.to_string())
+        .fetch_one(conn)
+        .await
+        .map_err(|e| BotError::Storage(format!("read day start equity failed: {e}")))?;
+        Ok(Self {
+            equity_usdc: parse_dec(&row.get::<String, _>("equity")),
+            net_contributions_usdc: parse_dec(&row.get::<String, _>("net_contributions")),
+        })
+    }
+
+    /// What was lost since, in open positions too. Deposits and withdrawals do not count.
+    #[must_use]
+    pub fn loss(&self, equity_usdc: Decimal, net_contributions_usdc: Decimal) -> Decimal {
+        ((self.equity_usdc - self.net_contributions_usdc) - (equity_usdc - net_contributions_usdc))
+            .max(Decimal::ZERO)
+    }
+
+    /// Let the day start again with the next buy, after money was taken out of the wallet.
+    pub async fn forget_today(pool: &PgPool, user_id: &str, now: DateTime<Utc>) -> BotResult<()> {
+        sqlx::query("DELETE FROM account_day_start_equity WHERE user_id = $1 AND day = $2")
+            .bind(user_id)
+            .bind(now.date_naive())
+            .execute(pool)
+            .await
+            .map_err(|e| BotError::Storage(format!("forget day start equity failed: {e}")))?;
+        Ok(())
+    }
+}
+
 /// Repository computing live exposure and cash evidence from PostgreSQL for `AccountRiskCaps` & `AccountRiskAdmission`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct AccountExposureRepo;
@@ -1438,87 +1581,15 @@ impl AccountExposureRepo {
 
         let mut loss_day_found = false;
         if let Some(cid) = canonical_account_id {
-            let mut obs_collateral_asset = "pUSD".to_owned();
-            if let Some(cash_row) = sqlx::query(
-                "SELECT cash_amount::text AS cash_amount, observed_at, covered_fill_id, collateral_asset
-                 FROM trade_account_cash_observations
-                 WHERE canonical_account_id = $1 AND coverage = 'complete' AND cash_amount IS NOT NULL
-                 ORDER BY financial_revision DESC, observed_at DESC
-                 LIMIT 1",
-            )
-            .bind(cid)
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(|e| {
-                BotError::Storage(format!("account cash observation query failed: {e}"))
-            })? {
-                let cash_s: String = cash_row.get("cash_amount");
-                let obs_at: DateTime<Utc> = cash_row.get("observed_at");
-                let covered_fill_id: i64 = cash_row.get("covered_fill_id");
-                obs_collateral_asset = cash_row.get("collateral_asset");
-                snap.latest_observed_cash_usdc = Some(parse_dec(&cash_s));
-                snap.latest_cash_observed_at = Some(obs_at);
-                snap.latest_cash_covered_fill_id = Some(covered_fill_id);
-
-                // Reconcile confirmed post-observation fills (`id > covered_fill_id`) and
-                // confirmed post-observation external cash movements for the SAME collateral asset
-                // (`occurred_at > observed_at AND LOWER(collateral_asset) = LOWER($obs_asset)`)
-                // so cash aligns with the current `positions` and `net_contributions` checkpoint
-                // without mixing non-collateral token transfers (e.g. `USDC.e`) into `pUSD` cash.
-                let post_obs_fills_s: String = sqlx::query_scalar(
-                    "SELECT COALESCE(
-                         SUM(
-                             CASE
-                                 WHEN UPPER(side) = 'SELL' THEN
-                                     (ABS(size_tokens::numeric) * COALESCE(NULLIF(price, '')::numeric, 0::numeric))
-                                     - COALESCE(NULLIF(fee, '')::numeric, 0::numeric)
-                                 WHEN UPPER(side) = 'BUY' THEN
-                                     -((ABS(size_tokens::numeric) * COALESCE(NULLIF(price, '')::numeric, 0::numeric))
-                                       + COALESCE(NULLIF(fee, '')::numeric, 0::numeric))
-                                 ELSE 0::numeric
-                             END
-                         ),
-                         0::numeric
-                     )::text
-                     FROM fills
-                     WHERE user_id = $1 AND id > $2",
-                )
-                .bind(user_id)
-                .bind(covered_fill_id)
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(|e| {
-                    BotError::Storage(format!("account post-observation fills delta failed: {e}"))
-                })?;
-
-                let post_obs_moves_s: String = sqlx::query_scalar(
-                    "SELECT COALESCE(
-                         SUM(
-                             CASE
-                                 WHEN movement_kind IN ('deposit', 'transfer_in') THEN amount
-                                 ELSE -amount
-                             END
-                         ),
-                         0::numeric
-                     )::text
-                     FROM trade_account_cash_movements
-                     WHERE canonical_account_id = $1
-                       AND occurred_at > $2
-                       AND LOWER(collateral_asset) = LOWER($3)",
-                )
-                .bind(cid)
-                .bind(obs_at)
-                .bind(&obs_collateral_asset)
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(|e| {
-                    BotError::Storage(format!(
-                        "account post-observation cash movements delta failed: {e}"
-                    ))
-                })?;
-
-                snap.cash_change_since_observation =
-                    parse_dec(&post_obs_fills_s) + parse_dec(&post_obs_moves_s);
+            let cash = SettledCash::read(tx, cid).await?;
+            let obs_collateral_asset = cash
+                .as_ref()
+                .map_or_else(|| "pUSD".to_owned(), |cash| cash.collateral_asset.clone());
+            if let Some(cash) = cash {
+                snap.latest_observed_cash_usdc = Some(cash.observed_usdc);
+                snap.latest_cash_observed_at = Some(cash.read_at);
+                snap.latest_cash_covered_fill_id = Some(cash.covered_fill_id);
+                snap.cash_change_since_observation = cash.change_since_usdc;
             }
 
             let net_contrib_s: String = sqlx::query_scalar(
@@ -1747,7 +1818,8 @@ impl AccountExposureRepo {
     /// Persist a verified cash observation under `PostgresAccountFinancialLock`, optionally
     /// verifying that `(max_fill_id, max_movement_id)` has not changed since the pre-HTTP-fetch
     /// checkpoint. Returns `Ok(false)` without writing if a fill or cash movement landed while the
-    /// off-lock venue balance read was in flight.
+    /// off-lock venue balance read was in flight. While an order is open the reading is stored as
+    /// `incomplete`, see [`SettledCash`].
     #[allow(clippy::too_many_arguments)]
     pub async fn record_cash_observation_checked(
         pool: &PgPool,
@@ -1831,6 +1903,11 @@ impl AccountExposureRepo {
             }
         }
 
+        let coverage = if has_open_orders(&mut tx, &lock_scope, None).await? {
+            "incomplete"
+        } else {
+            "complete"
+        };
         let payload_str = format!(
             "{canonical_account_id}|{fin_rev}|{max_fill}|{collateral_asset}|{cash_amount_usdc}"
         );
@@ -1843,7 +1920,7 @@ impl AccountExposureRepo {
                  collateral_asset, cash_amount, coverage,
                  observed_at, valid_until, evidence_reference, evidence_sha256, payload_sha256
              ) VALUES (
-                 $1, $2, $3, $4, $5, $6, $7, $8, $9::numeric, 'complete',
+                 $1, $2, $3, $4, $5, $6, $7, $8, $9::numeric, $14,
                  $10, $11, $12, $13, $13
              )",
         )
@@ -1860,6 +1937,7 @@ impl AccountExposureRepo {
         .bind(now + Duration::seconds(180))
         .bind(evidence_reference)
         .bind(&hash)
+        .bind(coverage)
         .execute(&mut *tx)
         .await
         .map_err(|e| BotError::Storage(format!("record_cash_observation failed: {e}")))?;

@@ -17,7 +17,9 @@ use pmcopy_engine::storage::postgres::locks_and_repos::{
     AccountOwnershipRepo, CopyTaskRepo, OrdersAndFillsRepo, PostgresAccountFinancialLock,
     ReservationsRepo, TradingControlRepo,
 };
-use pmcopy_engine::storage::postgres::{PgPoolConfig, PostgresMigrationRunner, claim_trading_mode};
+use pmcopy_engine::storage::postgres::{
+    AccountExposureRepo, PgPoolConfig, PostgresMigrationRunner, SettledCash, claim_trading_mode,
+};
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
 use sqlx::postgres::{PgConnectOptions, PgPool};
@@ -173,7 +175,7 @@ async fn postgres_schema_contention_dispatch_fence_ambiguous_scans_and_reconcili
     let report1 = PostgresMigrationRunner::apply_all(&pool, Path::new("migrations"))
         .await
         .expect("apply_all #1");
-    assert_eq!(report1.applied, 1);
+    assert_eq!(report1.applied, 2);
     assert_eq!(report1.skipped, 0);
 
     let table_count: i64 =
@@ -181,13 +183,13 @@ async fn postgres_schema_contention_dispatch_fence_ambiguous_scans_and_reconcili
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(table_count, 29, "28 tables and the migration ledger");
+    assert_eq!(table_count, 30, "29 tables and the migration ledger");
 
     let report2 = PostgresMigrationRunner::apply_all(&pool, Path::new("migrations"))
         .await
         .expect("apply_all #2 idempotent");
     assert_eq!(report2.applied, 0);
-    assert_eq!(report2.skipped, 1);
+    assert_eq!(report2.skipped, 2);
 
     // The database belongs to the mode that used it first.
     claim_trading_mode(&pool, "paper").await.unwrap();
@@ -638,6 +640,218 @@ async fn postgres_schema_contention_dispatch_fence_ambiguous_scans_and_reconcili
         fin_rev_after > fin_rev_before,
         "PostgreSQL financial clock trigger must advance monotonically on orders/fills/positions"
     );
+}
+
+const WALLET: &str = "0xdf8b9e8f9ab23f261f6e1b171b7454ae6e46ba76";
+const LEADER: &str = "0x7777777777777777777777777777777777777777";
+
+/// A database with one account and its owner.
+async fn account() -> (EphemeralPostgres, PgPool, Uuid) {
+    let pg = EphemeralPostgres::start();
+    let pool = pg.connect_pool().await;
+    PostgresMigrationRunner::apply_all(&pool, Path::new("migrations"))
+        .await
+        .expect("migrations");
+    let account = Uuid::from_u128(1);
+    AccountOwnershipRepo::ensure_ready_account(&pool, account, "polymarket", 137, WALLET, WALLET)
+        .await
+        .expect("account");
+    (pg, pool, account)
+}
+
+/// An order that the exchange accepted and that has no result yet.
+async fn open_order(pool: &PgPool, key: &str, request: Value) {
+    sqlx::query(
+        "INSERT INTO orders (idempotency_key, user_id, leader_id, order_id, status,
+                             matched_total, request_json)
+         VALUES ($1, $2, $3, $1, 'submitted_unconfirmed', '0', $4)",
+    )
+    .bind(key)
+    .bind(WALLET)
+    .bind(LEADER)
+    .bind(request)
+    .execute(pool)
+    .await
+    .expect("open order");
+}
+
+async fn text(pool: &PgPool, query: &'static str) -> String {
+    sqlx::query_scalar(query)
+        .fetch_one(pool)
+        .await
+        .expect(query)
+}
+
+/// The running bot and `pmcopy reconcile` look at the same order at the same moment and see
+/// different amounts of it. Together they may book what was filled, not the sum of both views.
+#[tokio::test]
+async fn two_reconciliations_of_one_order_book_its_fills_once() {
+    let (_pg, pool, _) = account().await;
+    let seen = |shares: i64| FourProbeOrderEvidence {
+        direct_order_terminal: false,
+        direct_matched_shares: Decimal::from(shares),
+        is_open_in_book: true,
+        has_pending_trades: false,
+        confirmed_fills_total_shares: Decimal::from(shares),
+        weighted_avg_fill_price: Decimal::new(50, 2),
+        total_known_fee_usdc: Some(Decimal::ZERO),
+    };
+    for number in 0..20 {
+        let key = format!("order-{number}");
+        open_order(&pool, &key, json!({})).await;
+        let book = async |shares: i64| {
+            let probe = seen(shares);
+            ReconciliationService
+                .reconcile_order(
+                    &pool,
+                    WALLET,
+                    Some(LEADER),
+                    &key,
+                    &key,
+                    "none",
+                    Uuid::nil(),
+                    "0xc",
+                    "1",
+                    "BUY",
+                    Some(&probe),
+                    1_765_000_000,
+                )
+                .await
+                .expect("reconcile")
+        };
+        tokio::join!(book(10), book(15), book(12));
+    }
+    assert_eq!(
+        text(
+            &pool,
+            "SELECT string_agg(DISTINCT matched_total, ',') FROM orders"
+        )
+        .await,
+        "15"
+    );
+    assert_eq!(
+        text(&pool, "SELECT size_tokens FROM positions").await,
+        "300"
+    );
+}
+
+/// Two traders of the user follow the same leader into one market. What one of them sells comes
+/// from its own copies, although the other one bought first.
+#[tokio::test]
+async fn a_copied_sell_closes_the_lots_of_its_own_trader() {
+    let (_pg, pool, _) = account().await;
+    for task in ["older", "newer"] {
+        CopyTaskRepo::create_task(&pool, &CopyTask::new_default(task, task, LEADER, WALLET))
+            .await
+            .expect("task");
+    }
+    let book = async |key: &str, task: &str, side: &str, shares: i64| {
+        open_order(&pool, key, json!({"task_id": task, "token_id": "1"})).await;
+        let booked = OrdersAndFillsRepo::book_reconciled_fill_and_position(
+            &pool,
+            WALLET,
+            Some(LEADER),
+            key,
+            key,
+            "0xc",
+            "1",
+            side,
+            Decimal::ZERO,
+            Decimal::from(shares),
+            Decimal::new(50, 2),
+            Some(Decimal::ZERO),
+            1_765_000_000,
+            "all",
+            Some("filled_reconciled"),
+        )
+        .await
+        .expect("book");
+        assert!(booked, "{key}");
+    };
+    book("buy-older", "older", "BUY", 10).await;
+    book("buy-newer", "newer", "BUY", 10).await;
+    book("sell-newer", "newer", "SELL", 10).await;
+    let lots = "SELECT string_agg(task_id || ':' || remaining_shares::int, ',' ORDER BY task_id)
+                FROM copy_task_risk_lots";
+    assert_eq!(text(&pool, lots).await, "newer:0,older:10");
+}
+
+/// The wallet is read while a buy is on its way: the exchange took the money already, the bot has
+/// not booked it. Booking it later must not take the same money again.
+#[tokio::test]
+async fn cash_read_during_an_order_is_not_reduced_twice() {
+    let (_pg, pool, account) = account().await;
+    let read = async |usdc: i64, seconds: i64| {
+        let at = Utc::now() + Duration::seconds(seconds);
+        AccountExposureRepo::record_cash_observation(
+            &pool,
+            account,
+            Uuid::from_u128(2),
+            1,
+            Decimal::from(usdc),
+            "pUSD",
+            "test",
+            at,
+        )
+        .await
+        .expect("read cash");
+        at
+    };
+    let cash = async || {
+        let mut conn = pool.acquire().await.expect("conn");
+        SettledCash::read(&mut conn, account)
+            .await
+            .expect("cash")
+            .expect("was read")
+    };
+    read(100, 0).await;
+    open_order(&pool, "buy", json!({"token_id": "1"})).await;
+    let at = read(90, 20).await;
+    assert_eq!(
+        cash().await.current_usdc(),
+        Decimal::from(100),
+        "not booked yet"
+    );
+    assert_eq!(
+        cash().await.read_at.timestamp(),
+        at.timestamp(),
+        "but read just now"
+    );
+
+    let booked = OrdersAndFillsRepo::book_reconciled_fill_and_position(
+        &pool,
+        WALLET,
+        Some(LEADER),
+        "buy",
+        "buy",
+        "0xc",
+        "1",
+        "BUY",
+        Decimal::ZERO,
+        Decimal::from(20),
+        Decimal::new(50, 2),
+        Some(Decimal::ZERO),
+        1_765_000_000,
+        "all",
+        Some("filled_reconciled"),
+    )
+    .await
+    .expect("book");
+    assert!(booked);
+    assert_eq!(cash().await.current_usdc(), Decimal::from(90));
+    read(90, 40).await;
+    assert_eq!(
+        cash().await.current_usdc(),
+        Decimal::from(90),
+        "nothing is open"
+    );
+
+    // An order that never ends must not freeze the cash.
+    open_order(&pool, "stuck", json!({"token_id": "1"})).await;
+    read(50, 60).await;
+    assert_eq!(cash().await.current_usdc(), Decimal::from(90));
+    read(50, 700).await;
+    assert_eq!(cash().await.current_usdc(), Decimal::from(50));
 }
 
 #[test]

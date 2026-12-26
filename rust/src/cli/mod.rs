@@ -44,7 +44,9 @@ use crate::runtime::{
 use crate::signing::eip712::LocalEoaSigner;
 use crate::storage::postgres::extended_repos::{LeaderHistoryRepo, StaleLocksRepo};
 use crate::storage::postgres::locks_and_repos::{ReservationsRepo, TradingControlRepo};
-use crate::storage::postgres::risk_repos::{AccountExposureRepo, AccountLossStateRepo};
+use crate::storage::postgres::risk_repos::{
+    AccountExposureRepo, AccountLossStateRepo, DayStartEquity,
+};
 use crate::storage::postgres::{PgPoolConfig, PostgresMigrationRunner};
 
 /// Self-hosted Polymarket copy-trading bot CLI (`pmcopy`).
@@ -1457,7 +1459,22 @@ async fn execute_command(
                     })),
                 )),
                 RiskAction::Reset { reason, rebase } => {
+                    if rebase {
+                        DayStartEquity::forget_today(&pool, &funder, Utc::now())
+                            .await
+                            .map_err(failed)?;
+                    }
                     if !stored.state.latched {
+                        if rebase {
+                            return Ok((
+                                0,
+                                Some(json!({
+                                    "tripped": false,
+                                    "reason": reason,
+                                    "daily_drawdown_restarted": true,
+                                })),
+                            ));
+                        }
                         return Err((1, "the loss stop is not tripped".into()));
                     }
                     let today =

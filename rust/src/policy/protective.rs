@@ -171,6 +171,12 @@ impl ProtectiveRiskPolicy {
                 || self.trailing_stop_percent.is_some())
     }
 
+    /// Whether `level_id` (`sl:0`, `tp:1`) names a layer of this policy.
+    #[must_use]
+    pub fn has_layer(&self, level_id: &str) -> bool {
+        RiskLotExitReducer::lookup_policy_level(self, level_id).is_some()
+    }
+
     pub fn validate(&self) -> BotResult<()> {
         if self.policy_schema_version != 1 && self.policy_schema_version != 2 {
             return Err(BotError::Policy(
