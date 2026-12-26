@@ -1554,7 +1554,9 @@ struct CopySignalWorkerContext {
 enum CopyStep {
     Done,
     /// An earlier order in the same outcome has no final result yet.
-    Waiting,
+    Busy,
+    /// Nobody quotes a price for this outcome just now.
+    NoPrice,
 }
 
 /// The share of one task in a leader trade that could not be decided yet.
@@ -1567,10 +1569,20 @@ struct WaitingCopy {
     enriched: Arc<EnrichedEventFields>,
     event_id: String,
     since: Instant,
+    next_try: Instant,
+    pause: Duration,
 }
 
-/// Pause between two looks at the waiting copies.
+impl WaitingCopy {
+    fn is_same_outcome(&self, other: &Self) -> bool {
+        self.task.task_id == other.task.task_id && self.signal.token_id == other.signal.token_id
+    }
+}
+
+/// Pause before a waiting copy is tried again. It doubles while the outcome has no price, because
+/// each of these tries asks the exchange.
 const WAITING_RETRY: Duration = Duration::from_millis(500);
+const WAITING_RETRY_MAX: Duration = Duration::from_secs(30);
 /// After this long a waiting copy is given up and reported.
 const WAITING_LIMIT: Duration = Duration::from_secs(600);
 
@@ -1580,18 +1592,14 @@ async fn run_copy_execution_worker(
     shutdown_rx: &mut watch::Receiver<bool>,
 ) {
     let mut waiting: VecDeque<WaitingCopy> = VecDeque::new();
-    let mut retry = tokio::time::interval(WAITING_RETRY);
-    retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
+        let next_try = next_waiting(&waiting).map(|at| waiting[at].next_try);
         tokio::select! {
+            biased;
             _ = shutdown_rx.changed() => {
                 if *shutdown_rx.borrow() {
                     break;
                 }
-            }
-            _ = retry.tick(), if !waiting.is_empty() => {
-                let copies = std::mem::take(&mut waiting);
-                run_copies(&ctx, copies, &mut waiting).await;
             }
             received = signal_rx.recv() => {
                 let Some(signal) = received else { break };
@@ -1600,11 +1608,38 @@ async fn run_copy_execution_worker(
                     _ = shutdown_rx.wait_for(|&stop| stop) => break,
                     tasks = active_tasks(&ctx.pool) => tasks,
                 };
-                let copies = copies_of_signal(&ctx, signal, tasks).await;
-                run_copies(&ctx, copies, &mut waiting).await;
+                for copy in copies_of_signal(&ctx, signal, tasks).await {
+                    let at = waiting.len();
+                    if waiting.iter().any(|earlier| earlier.is_same_outcome(&copy)) {
+                        waiting.push_back(copy);
+                    } else {
+                        run_copy(&ctx, copy, &mut waiting, at).await;
+                    }
+                }
             }
+            () = tokio::time::sleep_until(next_try.unwrap_or_else(Instant::now).into()),
+                if next_try.is_some() => {}
+        }
+        // One at a time, so that a new trade never waits for more than one of them.
+        if let Some(at) = next_waiting(&waiting)
+            && waiting[at].next_try <= Instant::now()
+            && let Some(copy) = waiting.remove(at)
+        {
+            run_copy(&ctx, copy, &mut waiting, at).await;
         }
     }
+}
+
+/// The waiting copy to try next. Copies of one task in one outcome keep their order.
+fn next_waiting(waiting: &VecDeque<WaitingCopy>) -> Option<usize> {
+    (0..waiting.len())
+        .filter(|&at| {
+            !waiting
+                .iter()
+                .take(at)
+                .any(|earlier| earlier.is_same_outcome(&waiting[at]))
+        })
+        .min_by_key(|&at| waiting[at].next_try)
 }
 
 /// Read the active tasks, however long the database is away.
@@ -1695,6 +1730,8 @@ async fn copies_of_signal(
             enriched: Arc::clone(&enriched),
             event_id: event_id.clone(),
             since: Instant::now(),
+            next_try: Instant::now(),
+            pause: WAITING_RETRY,
         })
         .collect();
     if copies.is_empty() {
@@ -1710,57 +1747,53 @@ fn acknowledge(ctx: &CopySignalWorkerContext, signal: &OrderFilledSignal) {
     }
 }
 
-/// Try each copy once, in order. What cannot be decided yet goes to the end of `waiting`, and so
-/// does everything that would overtake it.
-async fn run_copies(
+/// Try a copy once. If it cannot be decided yet, it goes to position `at` of `waiting`.
+async fn run_copy(
     ctx: &CopySignalWorkerContext,
-    copies: VecDeque<WaitingCopy>,
+    mut copy: WaitingCopy,
     waiting: &mut VecDeque<WaitingCopy>,
+    at: usize,
 ) {
-    for copy in copies {
-        let overtakes = waiting.iter().any(|earlier| {
-            earlier.task.task_id == copy.task.task_id
-                && earlier.signal.token_id == copy.signal.token_id
-        });
-        let step = if overtakes {
-            Ok(CopyStep::Waiting)
-        } else {
-            evaluate_and_execute_for_task(
-                ctx,
-                &copy.task,
-                &copy.signal,
-                &copy.enriched,
-                &copy.event_id,
-                side_name(copy.signal.side),
-            )
-            .await
-        };
-        let failure = match step {
-            Ok(CopyStep::Done) => None,
-            // The database was away. An order that did leave is recognized by its intent.
-            Ok(CopyStep::Waiting) | Err(BotError::Storage(_))
-                if copy.since.elapsed() < WAITING_LIMIT =>
-            {
-                waiting.push_back(copy);
-                continue;
-            }
-            Ok(CopyStep::Waiting) => Some("an earlier order has no result".to_owned()),
-            Err(error) => Some(error.to_string()),
-        };
-        if let Some(error) = failure {
-            tracing::error!(task_id = %copy.task.task_id, %error, "leader trade not copied");
-            ctx.telemetry.emit(
-                TelemetryEventType::TradeFailure,
-                "policy_runtime",
-                json!({"task_id": copy.task.task_id, "error": error}),
-            );
+    let step = evaluate_and_execute_for_task(
+        ctx,
+        &copy.task,
+        &copy.signal,
+        &copy.enriched,
+        &copy.event_id,
+        side_name(copy.signal.side),
+    )
+    .await;
+    let failure = match step {
+        Ok(CopyStep::Done) => None,
+        // The database was away. An order that did leave is recognized by its intent.
+        Ok(CopyStep::Busy | CopyStep::NoPrice) | Err(BotError::Storage(_))
+            if copy.since.elapsed() < WAITING_LIMIT =>
+        {
+            copy.next_try = Instant::now() + copy.pause;
+            copy.pause = match step {
+                Ok(CopyStep::NoPrice) => (copy.pause * 2).min(WAITING_RETRY_MAX),
+                _ => WAITING_RETRY,
+            };
+            waiting.insert(at, copy);
+            return;
         }
-        let is_last = !waiting
-            .iter()
-            .any(|other| Arc::ptr_eq(&other.signal, &copy.signal));
-        if is_last {
-            acknowledge(ctx, &copy.signal);
-        }
+        Ok(CopyStep::Busy) => Some("an earlier order has no result".to_owned()),
+        Ok(CopyStep::NoPrice) => Some("nobody quotes a price".to_owned()),
+        Err(error) => Some(error.to_string()),
+    };
+    if let Some(error) = failure {
+        tracing::error!(task_id = %copy.task.task_id, %error, "leader trade not copied");
+        ctx.telemetry.emit(
+            TelemetryEventType::TradeFailure,
+            "policy_runtime",
+            json!({"task_id": copy.task.task_id, "error": error}),
+        );
+    }
+    let is_last = !waiting
+        .iter()
+        .any(|other| Arc::ptr_eq(&other.signal, &copy.signal));
+    if is_last {
+        acknowledge(ctx, &copy.signal);
     }
 }
 
@@ -1919,21 +1952,8 @@ async fn evaluate_and_execute_for_task(
     } else {
         String::new()
     };
-    let cid_hint = if effective_cid.is_empty() {
-        None
-    } else {
-        Some(effective_cid.as_str())
-    };
-    let quote_snap = ctx
-        .market_service
-        .get_or_fallback_executable_quote(&signal.token_id, cid_hint)
-        .await
-        .ok();
-    let tick_snap = ctx
-        .market_service
-        .get_or_hydrate_tick(&signal.token_id, cid_hint.unwrap_or(""))
-        .await
-        .ok();
+    let cid_hint = Some(effective_cid.clone()).filter(|cid| !cid.is_empty());
+    let cid_hint = cid_hint.as_deref();
 
     // If condition_id still could not be resolved from either log or Gamma metadata, fail closed in live mode!
     let resolved_cid = if !effective_cid.is_empty() {
@@ -1972,8 +1992,19 @@ async fn evaluate_and_execute_for_task(
         token_id: signal.token_id.clone(),
     };
     if task.trade.run_mode != TaskRunMode::Monitor && ctx.intent_registry.is_busy(&scope) {
-        return Ok(CopyStep::Waiting);
+        return Ok(CopyStep::Busy);
     }
+
+    let quote_snap = ctx
+        .market_service
+        .get_or_fallback_executable_quote(&signal.token_id, cid_hint)
+        .await
+        .ok();
+    let tick_snap = ctx
+        .market_service
+        .get_or_hydrate_tick(&signal.token_id, cid_hint.unwrap_or(""))
+        .await
+        .ok();
 
     let signal_observed_at = signal_observation_timestamp(signal, now);
     let leader_hex = signal.leader_wallet.to_lower_hex();
@@ -2400,9 +2431,9 @@ async fn evaluate_and_execute_for_task(
         Err(err @ BotError::Storage(_)) => return Err(err),
         // A price is missing for a moment. Nothing was sent, so the copy is tried again; a buy
         // until it is too old.
-        Err(BotError::TickSizeUnavailable(_)) => return Ok(CopyStep::Waiting),
+        Err(BotError::TickSizeUnavailable(_)) => return Ok(CopyStep::NoPrice),
         Err(BotError::Risk(reason)) if is_missing_price(&reason) => {
-            return Ok(CopyStep::Waiting);
+            return Ok(CopyStep::NoPrice);
         }
         Err(err) => {
             tracing::warn!(task_id = %task.task_id, error = %err, "leader trade not copied");

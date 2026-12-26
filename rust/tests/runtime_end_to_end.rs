@@ -6,7 +6,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::str::FromStr;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::extract::Path as AxumPath;
@@ -2369,6 +2369,32 @@ async fn an_exit_without_a_buyer_is_made_up_for() {
     assert_eq!(bot.value(FILLS).await, "1", "no buyer yet");
     bot.venue.set_bid(MARKET, 45);
     bot.wait_for(SHARES, "0.00", "sold to the first one").await;
+    bot.engine.shutdown().await.expect("shutdown");
+}
+
+/// Copies that wait for a seller ask for a price less and less often, and hold up a trade in
+/// another market for one of these questions at most.
+#[tokio::test]
+async fn copies_without_a_seller_do_not_delay_the_others() {
+    let bot = Bot::start("live", |trader| trader).await;
+    for number in 1..=6 {
+        let market = format!("9876543210987654100{number}");
+        bot.venue.end_market(&market);
+        bot.leader(OrderSide::Buy, &market, &format!("a{number}"))
+            .await;
+    }
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let events = bot.engine.telemetry.snapshot(500).to_string();
+    let tries = events.matches("execution_envelope_ready").count();
+    assert!((6..=24).contains(&tries), "{tries} tries for six copies");
+
+    *bot.venue.slow_books.lock().expect("slow books") = Some(Duration::from_millis(300));
+    let sent = Instant::now();
+    bot.leader(OrderSide::Buy, OTHER_MARKET, "b1").await;
+    let orders = "SELECT COUNT(*)::text FROM orders";
+    bot.wait_for(orders, "1", "the other market").await;
+    let waited = sent.elapsed();
+    assert!(waited < Duration::from_secs(3), "copied after {waited:?}");
     bot.engine.shutdown().await.expect("shutdown");
 }
 
