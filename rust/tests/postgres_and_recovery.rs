@@ -861,6 +861,9 @@ async fn cash_read_during_an_order_counts_every_dollar_once() {
     // A sell brings ten dollars, and forty are paid in.
     open("sell", "SELL", 0, 20).await;
     assert_eq!(cash_after_reading(60).await, 50, "maybe executed");
+    let uncertain = "SELECT uncertain_usdc::int::text FROM trade_account_cash_observations
+                     ORDER BY financial_revision DESC LIMIT 1";
+    assert_eq!(text(&pool, uncertain).await, "10", "40 if the sell is done");
     assert_eq!(
         cash_after_reading(100).await,
         80,
@@ -868,6 +871,7 @@ async fn cash_read_during_an_order_counts_every_dollar_once() {
     );
     assert_eq!(book("sell", "SELL", 20).await, 90);
     assert_eq!(cash_after_reading(100).await, 100, "nothing is open");
+    assert_eq!(text(&pool, uncertain).await, "0");
 }
 
 async fn cash(pool: &PgPool, account: Uuid) -> i64 {

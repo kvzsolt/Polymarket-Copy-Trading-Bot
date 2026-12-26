@@ -1176,6 +1176,8 @@ pub struct AccountExposureSnapshot {
     /// movements after `latest_cash_observed_at`, reconciling observed cash to the current
     /// `positions` checkpoint inside the same locked transaction.
     pub cash_change_since_observation: Decimal,
+    /// How much less the cash may be, see [`SettledCash::uncertain_usdc`].
+    pub cash_uncertain_usdc: Decimal,
 }
 
 /// Cash of a live account: the last reading of the wallet plus everything booked since.
@@ -1186,6 +1188,8 @@ pub struct SettledCash {
     pub covered_fill_id: i64,
     pub collateral_asset: String,
     pub read_at: DateTime<Utc>,
+    /// How much less it may be: the wallet was read while orders were open.
+    pub uncertain_usdc: Decimal,
 }
 
 impl SettledCash {
@@ -1193,13 +1197,14 @@ impl SettledCash {
     pub async fn read(conn: &mut PgConnection, account: Uuid) -> BotResult<Option<Self>> {
         let row = sqlx::query(
             "WITH base AS (
-                 SELECT cash_amount, covered_fill_id, collateral_asset, observed_at
+                 SELECT cash_amount, covered_fill_id, collateral_asset, observed_at, uncertain_usdc
                  FROM trade_account_cash_observations
                  WHERE canonical_account_id = $1 AND cash_amount IS NOT NULL
                  ORDER BY financial_revision DESC
                  LIMIT 1
              )
              SELECT b.cash_amount::text AS observed, b.covered_fill_id, b.collateral_asset, b.observed_at,
+                    b.uncertain_usdc::text AS uncertain,
                     (COALESCE((
                          SELECT SUM(
                              CASE UPPER(f.side) WHEN 'SELL' THEN 1 WHEN 'BUY' THEN -1 ELSE 0 END
@@ -1232,10 +1237,12 @@ impl SettledCash {
             covered_fill_id: r.get("covered_fill_id"),
             collateral_asset: r.get("collateral_asset"),
             read_at: r.get("observed_at"),
+            uncertain_usdc: parse_dec(&r.get::<String, _>("uncertain")),
         }))
     }
 
-    /// The cash behind a wallet balance that was read while orders are open.
+    /// The cash behind a wallet balance that was read while orders are open, and how much less it
+    /// may be.
     ///
     /// Nobody can tell yet whether `balance_usdc` already contains them, and booking their fills
     /// would count the money twice. So the cash known before stays, as far as the open orders can
@@ -1246,10 +1253,8 @@ impl SettledCash {
         account: Uuid,
         user_id: &str,
         balance_usdc: Decimal,
-    ) -> BotResult<Decimal> {
-        let Some(known) = Self::read(conn, account).await? else {
-            return Ok(balance_usdc);
-        };
+    ) -> BotResult<(Decimal, Decimal)> {
+        let known = Self::read(conn, account).await?;
         let row = sqlx::query(
             "SELECT COALESCE(SUM(reserved_usdc::numeric) FILTER (WHERE side = 'BUY'), 0)::text AS buys,
                     COALESCE(SUM(reserved_size::numeric) FILTER (WHERE side = 'SELL'), 0)::text AS sells
@@ -1262,10 +1267,12 @@ impl SettledCash {
         .map_err(|e| BotError::Storage(format!("read money in open orders failed: {e}")))?;
         let buys = parse_dec(&row.get::<String, _>("buys"));
         let sells = parse_dec(&row.get::<String, _>("sells"));
-        Ok(known
-            .current_usdc()
+        let least = balance_usdc - sells;
+        let cash = known
+            .map_or(balance_usdc, |cash| cash.current_usdc())
             .min(balance_usdc + buys)
-            .max(balance_usdc - sells))
+            .max(least);
+        Ok((cash, cash - least))
     }
 
     #[must_use]
@@ -1514,6 +1521,7 @@ impl AccountExposureRepo {
             latest_cash_observed_at: None,
             latest_cash_covered_fill_id: None,
             cash_change_since_observation: Decimal::ZERO,
+            cash_uncertain_usdc: Decimal::ZERO,
         };
 
         // Aggregate exact event & category exposure across ALL open positions + active BUY
@@ -1598,6 +1606,7 @@ impl AccountExposureRepo {
                 snap.latest_cash_observed_at = Some(cash.read_at);
                 snap.latest_cash_covered_fill_id = Some(cash.covered_fill_id);
                 snap.cash_change_since_observation = cash.change_since_usdc;
+                snap.cash_uncertain_usdc = cash.uncertain_usdc;
             }
 
             let net_contrib_s: String = sqlx::query_scalar(
@@ -1911,18 +1920,19 @@ impl AccountExposureRepo {
             }
         }
 
-        let (cash_amount_usdc, coverage) = if has_open_orders(&mut tx, &lock_scope, None).await? {
-            let cash = SettledCash::behind_open_orders(
-                &mut tx,
-                canonical_account_id,
-                &lock_scope,
-                cash_amount_usdc,
-            )
-            .await?;
-            (cash, "incomplete")
-        } else {
-            (cash_amount_usdc, "complete")
-        };
+        let ((cash_amount_usdc, uncertain_usdc), coverage) =
+            if has_open_orders(&mut tx, &lock_scope, None).await? {
+                let cash = SettledCash::behind_open_orders(
+                    &mut tx,
+                    canonical_account_id,
+                    &lock_scope,
+                    cash_amount_usdc,
+                )
+                .await?;
+                (cash, "incomplete")
+            } else {
+                ((cash_amount_usdc, Decimal::ZERO), "complete")
+            };
         let payload_str = format!(
             "{canonical_account_id}|{fin_rev}|{max_fill}|{collateral_asset}|{cash_amount_usdc}"
         );
@@ -1933,10 +1943,11 @@ impl AccountExposureRepo {
                  observation_id, canonical_account_id, account_revision,
                  owner_id, owner_epoch, financial_revision, covered_fill_id,
                  collateral_asset, cash_amount, coverage,
-                 observed_at, valid_until, evidence_reference, evidence_sha256, payload_sha256
+                 observed_at, valid_until, evidence_reference, evidence_sha256, payload_sha256,
+                 uncertain_usdc
              ) VALUES (
                  $1, $2, $3, $4, $5, $6, $7, $8, $9::numeric, $14,
-                 $10, $11, $12, $13, $13
+                 $10, $11, $12, $13, $13, $15::numeric
              )",
         )
         .bind(Uuid::new_v4())
@@ -1953,6 +1964,7 @@ impl AccountExposureRepo {
         .bind(evidence_reference)
         .bind(&hash)
         .bind(coverage)
+        .bind(uncertain_usdc.to_string())
         .execute(&mut *tx)
         .await
         .map_err(|e| BotError::Storage(format!("record_cash_observation failed: {e}")))?;

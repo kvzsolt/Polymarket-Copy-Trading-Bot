@@ -10,3 +10,7 @@ CREATE TABLE account_day_start_equity (
 -- Shares that a layered exit still has to sell after a partial fill, by layer.
 ALTER TABLE copy_task_risk_lots
     ADD COLUMN layer_claims jsonb DEFAULT '{}'::jsonb NOT NULL;
+
+-- How much less the cash of a reading may be, because orders were open when it was taken.
+ALTER TABLE trade_account_cash_observations
+    ADD COLUMN uncertain_usdc numeric DEFAULT 0 NOT NULL;

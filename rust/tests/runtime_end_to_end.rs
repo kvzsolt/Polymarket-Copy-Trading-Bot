@@ -37,7 +37,9 @@ use pmcopy_engine::storage::postgres::locks_and_repos::{
     AccountOwnershipRepo, CopyTaskRepo, OrdersAndFillsRepo, TradingControlRepo,
 };
 use pmcopy_engine::storage::postgres::position_ledger::PositionLedger;
-use pmcopy_engine::storage::postgres::risk_repos::{AccountLossStateRepo, DayStartEquity};
+use pmcopy_engine::storage::postgres::risk_repos::{
+    AccountExposureRepo, AccountLossStateRepo, DayStartEquity,
+};
 use pmcopy_engine::storage::postgres::{PgPoolConfig, PostgresMigrationRunner};
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
@@ -2159,6 +2161,26 @@ impl Bot {
         );
     }
 
+    /// Read the wallet now instead of within 20 seconds.
+    async fn read_cash(&self, usdc: i64) {
+        let account = sqlx::query_scalar("SELECT canonical_account_id FROM trade_accounts")
+            .fetch_one(&self.pool)
+            .await
+            .expect("account");
+        AccountExposureRepo::record_cash_observation(
+            &self.pool,
+            account,
+            uuid::Uuid::from_u128(1),
+            1,
+            Decimal::from(usdc),
+            "pUSD",
+            "test",
+            Utc::now(),
+        )
+        .await
+        .expect("read cash");
+    }
+
     async fn settle(&self, credited: bool) -> usize {
         settle_resolved_positions(
             &self.pool,
@@ -2579,6 +2601,37 @@ async fn losses_of_open_positions_count_for_the_daily_limit() {
     bot.leader(OrderSide::Buy, "98765432109876540009", "b2")
         .await;
     bot.wait_for(FILLS, "5", "copied again").await;
+    bot.engine.shutdown().await.expect("shutdown");
+}
+
+/// A sell is open that may have brought up to 25 dollars. The wallet holds as much as before, so
+/// that much could have been withdrawn, which is more than the daily limit of 20. A copy waits
+/// until this is known, and is neither made nor lost.
+#[tokio::test]
+async fn a_buy_waits_while_open_orders_could_hide_a_withdrawal() {
+    let bot = Bot::start("live", |trader| trader).await;
+    bot.leader(OrderSide::Buy, MARKET, "a1").await;
+    bot.wait_for(SHARES, "10.00", "copied").await;
+    sqlx::query(
+        "INSERT INTO order_reservations (id, user_id, order_intent_key, condition_id, token_id,
+             side, reason, reserved_size, status, created_at, updated_at, expires_at)
+         VALUES ('sell', $1, 'sell', '0xc', '9', 'SELL', 'test', '25', 'active', 0, 0, 9999999999)",
+    )
+    .bind(&bot.wallet)
+    .execute(&bot.pool)
+    .await
+    .expect("open sell");
+    bot.read_cash(200).await;
+    bot.leader(OrderSide::Buy, OTHER_MARKET, "a2").await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let orders = "SELECT COUNT(*)::text FROM orders";
+    assert_eq!(bot.value(orders).await, "1", "waits");
+    sqlx::query("UPDATE order_reservations SET status = 'released' WHERE id = 'sell'")
+        .execute(&bot.pool)
+        .await
+        .expect("it sold nothing");
+    bot.read_cash(200).await;
+    bot.wait_for(SHARES, "20.00", "made up for").await;
     bot.engine.shutdown().await.expect("shutdown");
 }
 

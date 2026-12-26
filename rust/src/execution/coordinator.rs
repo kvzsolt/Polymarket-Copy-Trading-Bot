@@ -647,24 +647,34 @@ impl ExecutionCoordinator {
                 let loss_of_today = day_start
                     .loss(equity_est, exp_snap.net_contributions_usdc)
                     .max(exp_snap.daily_realized_loss_usdc);
-                let headroom = AccountRiskCaps.evaluate(
-                    equity_est,
-                    free_cash,
-                    exp_snap.open_positions_count,
-                    &self.account_cap_policy,
-                    &admission.limits,
-                    exp_snap.market_exposure_usdc,
-                    exp_snap.category_exposure_usdc,
-                    exp_snap.leader_exposure_usdc,
-                    loss_of_today,
-                    Some(day_start.equity_usdc),
-                );
+                let headroom_after = |loss: Decimal| {
+                    AccountRiskCaps.evaluate(
+                        equity_est,
+                        free_cash,
+                        exp_snap.open_positions_count,
+                        &self.account_cap_policy,
+                        &admission.limits,
+                        exp_snap.market_exposure_usdc,
+                        exp_snap.category_exposure_usdc,
+                        exp_snap.leader_exposure_usdc,
+                        loss,
+                        Some(day_start.equity_usdc),
+                    )
+                };
+                let actual_notional =
+                    Decimal::from(raw_amounts.maker_amount) / Decimal::from(MICRO_SCALE);
+                let headroom = headroom_after(loss_of_today);
+                let at_worst = headroom_after(loss_of_today + exp_snap.cash_uncertain_usdc);
                 if !headroom.allow {
                     downstream_rejection =
                         Some(BotError::Risk(format!("account_cap:{}", headroom.reason)));
+                } else if actual_notional <= headroom.cap_notional_usdc
+                    && actual_notional > at_worst.cap_notional_usdc
+                {
+                    // Orders are open, and a withdrawal could hide behind them. The copy waits
+                    // until the wallet was read without them.
+                    downstream_rejection = Some(BotError::Risk(CASH_UNCERTAIN.into()));
                 } else {
-                    let actual_notional =
-                        Decimal::from(raw_amounts.maker_amount) / Decimal::from(MICRO_SCALE);
                     if actual_notional > headroom.cap_notional_usdc {
                         downstream_rejection = Some(BotError::Risk(format!(
                             "account_cap_notional_exceeded:requested={actual_notional}:headroom={}",
@@ -2511,6 +2521,9 @@ enum LostOrderFit {
     NoTime,
     Different,
 }
+
+/// Refusal of a buy that has to wait until the cash of the account is known.
+pub(crate) const CASH_UNCERTAIN: &str = "account_cash_uncertain";
 
 /// After this long the exchange shows a trade for sure.
 const TRADES_ARE_LISTED_SECONDS: i64 = 600;

@@ -58,7 +58,7 @@ use crate::enrichment::{
 };
 use crate::error::{BotError, BotResult};
 use crate::execution::coordinator::{
-    CopyOrderExecutionOutcome, CopyOrderExecutionRequest, ExecutionCoordinator,
+    CASH_UNCERTAIN, CopyOrderExecutionOutcome, CopyOrderExecutionRequest, ExecutionCoordinator,
     ExecutionSignerMode, VenueReconciler,
 };
 use crate::execution::{IntentRegistry, PositionScope};
@@ -2458,10 +2458,10 @@ async fn evaluate_and_execute_for_task(
             );
         }
         Err(err @ BotError::Storage(_)) => return Err(err),
-        // A price is missing for a moment. Nothing was sent, so the copy is tried again; a buy
-        // until it is too old.
+        // A price or the cash is unknown for a moment. Nothing was sent, so the copy is tried
+        // again; a buy until it is too old.
         Err(BotError::TickSizeUnavailable(_)) => return Ok(CopyStep::Unavailable),
-        Err(BotError::Risk(reason)) if is_missing_price(&reason) => {
+        Err(BotError::Risk(reason)) if is_missing_evidence(&reason) => {
             return Ok(CopyStep::Unavailable);
         }
         Err(err) => {
@@ -2480,9 +2480,10 @@ async fn evaluate_and_execute_for_task(
     Ok(CopyStep::Done)
 }
 
-/// Whether an order was refused only because a book could not be read just then.
-fn is_missing_price(reason: &str) -> bool {
-    reason == "account_loss_liquidation_valuation_unavailable"
+/// Whether an order was refused only because a book or the cash could not be read just then.
+fn is_missing_evidence(reason: &str) -> bool {
+    reason == CASH_UNCERTAIN
+        || reason == "account_loss_liquidation_valuation_unavailable"
         || reason.starts_with("market_quote_unavailable:")
 }
 
