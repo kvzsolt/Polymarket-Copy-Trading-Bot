@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
 
@@ -48,6 +50,7 @@ from pmcopy.services.copy_tasks.reentry_lock import (
 from pmcopy.services.copy_tasks.runtime import CopyTaskRuntimeCoordinator
 from pmcopy.services.copy_tasks.service import InMemoryCopyTaskRepository
 from pmcopy.services.copy_tasks.sizing import CopyTaskSizingService
+from pmcopy.services.execution.sell_retries import SellRetries
 
 _LEADER = "0x1111111111111111111111111111111111111111"
 _OTHER = "0x2222222222222222222222222222222222222222"
@@ -290,6 +293,60 @@ async def test_sell_command_uses_authoritative_follower_shares() -> None:
     assert execution.commands[0].amount == Decimal("4")
     assert execution.commands[0].notional_usdc == Decimal("1.6")
     assert execution.commands[0].price_limit == Decimal("0.3800")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("now", ["the same", "changed", "stopped", "deleted"])
+async def test_a_waiting_sell_uses_the_task_as_it_is_now(now: str) -> None:
+    """The trader file may change during the minutes that a failed sell waits."""
+
+    before = task(task_id="task-a")
+
+    class Reader:
+        tasks = (before,)
+
+        async def list_active(self) -> tuple[CopyTask, ...]:
+            return self.tasks
+
+    class FailsOnce(SnapshotProvider):
+        failed = False
+
+        async def snapshot_for(
+            self, task: CopyTask, event: CopyTaskSourceEvent
+        ) -> FollowerTaskSnapshot:
+            if not self.failed:
+                self.failed = True
+                raise ConnectionError("away for a moment")
+            return await super().snapshot_for(task, event)
+
+    budgets = TaskBudgetReservationService(InMemoryTaskBudgetRepository())
+    locks = MarketReentryLockService(InMemoryMarketReentryLockRepository())
+    execution = ExecutionRecorder(TaskExecutionDisposition.SUBMITTED_UNCONFIRMED)
+    reader = Reader()
+    processor = CopyTaskEventProcessor(
+        task_reader=reader,
+        task_budgets=budgets,
+        coordinator=coordinator(budgets, locks),
+        snapshot_provider=FailsOnce(snapshot()),
+        execution=execution,
+    )
+    processor._sell_retries = SellRetries(delays=(0,))
+    results = await processor.process(_LEADER, source_event(side=TradeSide.SELL))
+    assert results[0].reason == "follower_snapshot_unavailable"
+    reader.tasks = {
+        "the same": (before,),
+        "changed": (
+            replace(before, price=replace(before.price, max_slippage_percent=Decimal("20"))),
+        ),
+        "stopped": (replace(before, status=CopyTaskStatus.PAUSED),),
+        "deleted": (),
+    }[now]
+
+    await asyncio.gather(*processor._sell_retries._tasks.values())
+
+    limits = [command.price_limit for command in execution.commands]
+    expected = {"the same": [Decimal("0.38")], "changed": [Decimal("0.32")]}
+    assert limits == expected.get(now, [])
 
 
 @pytest.mark.asyncio

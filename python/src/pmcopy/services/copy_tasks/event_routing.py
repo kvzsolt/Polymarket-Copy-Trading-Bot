@@ -410,7 +410,7 @@ class CopyTaskEventProcessor:
             results.append(result)
             if self._sell_is_due(event, result):
                 self._sell_retries.schedule(
-                    self._execution_identity(task, event), partial(self._repeat_sell, task, event)
+                    self._execution_identity(task, event), partial(self._repeat_sell, task.task_id, event)
                 )
             if not result.allowed:
                 logger.info(
@@ -451,8 +451,13 @@ class CopyTaskEventProcessor:
             and result.reason in _PASSING_SELL_FAILURES
         )
 
-    async def _repeat_sell(self, task: CopyTask, event: CopyTaskSourceEvent) -> bool:
-        return not self._sell_is_due(event, await self._process_task(task, event))
+    async def _repeat_sell(self, task_id: str, event: CopyTaskSourceEvent) -> bool:
+        """Try the sell again with the task as it is now; a stopped one does not sell any more."""
+        for task in await self.matching_tasks(event.trade.leader_wallet, event):
+            if task.task_id == task_id:
+                return not self._sell_is_due(event, await self._process_task(task, event))
+        logger.warning("copied_sell_dropped | task_id=%s reason=task_not_active", task_id)
+        return True
 
     async def close(self) -> None:
         """Stop the pending sell attempts."""

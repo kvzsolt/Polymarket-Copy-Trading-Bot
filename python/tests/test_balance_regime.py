@@ -187,6 +187,16 @@ class TestHydrateLedger:
         assert regime.daily_spent_usdc == Decimal("0")
 
 
+    def test_restored_spending_expires_in_any_order(self) -> None:
+        ledger = _DailySpendLedger()
+        regime = BalanceRegime(max_daily_spend_usdc=200, ledger=ledger)
+        now = time.time()
+        # The database may return the newest fill first.
+        regime.hydrate([(now - 1, Decimal("10")), (now - (23 * 3600), Decimal("90"))])
+        assert ledger.total(now=now) == Decimal("100")
+        assert ledger.total(now=now + 2 * 3600) == Decimal("10")
+
+
 class TestBalanceDecisionFields:
     def test_decision_exposes_diagnostic_fields(self) -> None:
         regime = BalanceRegime(max_position_size_usdc=100, max_daily_spend_usdc=500)

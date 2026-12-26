@@ -468,7 +468,7 @@ class BalanceRegime:
 
         ``fills`` is an iterable of ``(timestamp_seconds, notional_usdc)``.
         Entries older than the rolling window are dropped automatically by
-        the ledger.
+        the ledger, which expects the oldest one first.
         """
-        for ts, amt in fills:
+        for ts, amt in sorted(fills, key=lambda fill: fill[0]):
             self._ledger.record(_to_decimal(amt), now=ts)
