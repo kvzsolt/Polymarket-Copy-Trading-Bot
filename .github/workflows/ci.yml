@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+# A new push makes the running checks of the old one pointless; main always finishes.
+concurrency:
+  group: python-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 defaults:
   run:
     working-directory: python
