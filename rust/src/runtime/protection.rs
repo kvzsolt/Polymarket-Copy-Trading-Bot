@@ -33,6 +33,21 @@ use crate::telemetry::{TelemetryEventType, TelemetryHub};
 /// Pause after the first failed exit of a lot. It doubles with every further one.
 const FIRST_RETRY: Duration = Duration::from_secs(2);
 const LONGEST_RETRY: Duration = Duration::from_secs(60);
+/// How far below the best bid an exit may sell.
+const EXIT_SLIPPAGE_BPS: u32 = 300;
+
+/// Shares to offer, so that a book with too few buyers leaves no rest that is too small to sell.
+///
+/// `bids` is what buyers near the best price take now. The exchange accepts no order below
+/// `smallest` shares.
+fn exit_size(wanted: Decimal, bids: Decimal, smallest: Decimal) -> Decimal {
+    let rest = wanted - bids;
+    if rest > Decimal::ZERO && rest < smallest && wanted >= smallest * Decimal::TWO {
+        wanted - smallest
+    } else {
+        wanted
+    }
+}
 
 /// When a lot whose exit failed may be tried again.
 pub(crate) struct FailedExit {
@@ -121,6 +136,25 @@ impl ExitMonitor {
             }
         };
         let now = Instant::now();
+        let smallest = self
+            .market_store
+            .get_tick(&lot.outcome_id)
+            .map_or(Decimal::ZERO, |tick| tick.min_order_size);
+        if lot.remaining_shares < smallest {
+            // Reported once. The rest ends with the market.
+            self.failures.entry(lot.lot_id.clone()).or_insert_with(|| {
+                tracing::warn!(
+                    task_id = %task.task_id, lot_id = %lot.lot_id,
+                    shares = %lot.remaining_shares.normalize(), %smallest,
+                    "protective exit: the rest is too small for an order and stays"
+                );
+                FailedExit {
+                    attempts: 0,
+                    next: now,
+                }
+            });
+            return;
+        }
         if self
             .failures
             .get(&lot.lot_id)
@@ -214,6 +248,27 @@ impl ExitMonitor {
         stored()
     }
 
+    fn sized_for_the_book(&self, token_id: &str, wanted: Decimal) -> Decimal {
+        let policy = MarketFreshnessPolicy::default();
+        let (Some(tick), Ok(levels)) = (
+            self.market_store.get_tick(token_id),
+            self.market_store
+                .get_executable_bid_depth(token_id, &policy, Instant::now()),
+        ) else {
+            return wanted;
+        };
+        let kept = Decimal::ONE - Decimal::from(EXIT_SLIPPAGE_BPS) / Decimal::from(10_000);
+        let floor = levels
+            .first()
+            .map_or(Decimal::ZERO, |best| best.price * kept);
+        let bids = levels
+            .iter()
+            .filter(|level| level.price >= floor)
+            .map(|level| level.size)
+            .sum();
+        exit_size(wanted, bids, tick.min_order_size)
+    }
+
     /// Submit the exit of one lot and return the order id.
     async fn sell(
         &self,
@@ -229,7 +284,8 @@ impl ExitMonitor {
         let owned =
             query_follower_owned_shares(&self.pool, &user_id, &lot.market_id, &lot.outcome_id)
                 .await?;
-        let shares = decision.shares_to_exit.min(owned);
+        let wanted = decision.shares_to_exit.min(owned);
+        let shares = self.sized_for_the_book(&lot.outcome_id, wanted);
         if shares <= Decimal::ZERO {
             return Err(BotError::Risk(
                 "the wallet holds no shares of this lot".into(),
@@ -274,7 +330,7 @@ impl ExitMonitor {
             requested_notional_usdc: None,
             requested_shares: Some(shares),
             price_limit_override: None,
-            max_slippage_bps: 300,
+            max_slippage_bps: EXIT_SLIPPAGE_BPS,
             available_balance_usdc: Decimal::ZERO,
             owned_shares: owned,
             order_type: VenueOrderType::FAK,
@@ -351,4 +407,20 @@ pub(crate) async fn release_expired_reservations(pool: &PgPool) -> BotResult<()>
         ReservationsRepo::mark_released(pool, &reservation.user_id, &reservation.id, now).await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_thin_book_leaves_a_rest_that_can_still_be_sold() {
+        let size = |wanted: i64, bids: i64| {
+            exit_size(Decimal::from(wanted), Decimal::from(bids), Decimal::from(5)).to_string()
+        };
+        assert_eq!(size(20, 100), "20", "enough buyers");
+        assert_eq!(size(20, 17), "15", "3 would be left, so 5 stay");
+        assert_eq!(size(20, 10), "20", "10 are left and can be sold next");
+        assert_eq!(size(8, 6), "8", "too small to split");
+    }
 }
