@@ -275,11 +275,6 @@ const SETTINGS: &[Setting] = &[
         "Most positions with the tiered policy.",
     ),
     setting(
-        "risk.balance_policy_allow_pyramiding",
-        Bool(false),
-        "Allows a second buy of a position that is already held.",
-    ),
-    setting(
         "redemption.relayer_api_key",
         Secret,
         "Relayer API key for `pmcopy redeem --execute`.",

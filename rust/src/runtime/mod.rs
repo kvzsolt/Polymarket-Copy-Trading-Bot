@@ -2285,10 +2285,13 @@ async fn evaluate_and_execute_for_task(
                 .as_ref()
                 .map_or(Decimal::ZERO, |t| t.min_order_size);
             let Some(shares) = sellable_shares(share, owned_shares, smallest) else {
-                tracing::warn!(
-                    task_id = %task.task_id, token_id = %signal.token_id, %owned_shares,
-                    "leader sold, but the task holds too little for an order"
-                );
+                // Without any shares this is a trade the task did not copy; nothing to report.
+                if owned_shares > Decimal::ZERO {
+                    tracing::warn!(
+                        task_id = %task.task_id, token_id = %signal.token_id, %owned_shares,
+                        "leader sold, but the task holds too little for an order"
+                    );
+                }
                 ctx.telemetry.emit(
                     TelemetryEventType::TradeSkip,
                     "policy_runtime",
@@ -2394,6 +2397,12 @@ async fn evaluate_and_execute_for_task(
             );
         }
         Err(err @ BotError::Storage(_)) => return Err(err),
+        // A price is missing for a moment. Nothing was sent, so the copy is tried again; a buy
+        // until it is too old.
+        Err(BotError::TickSizeUnavailable(_)) => return Ok(CopyStep::Waiting),
+        Err(BotError::Risk(reason)) if is_missing_price(&reason) => {
+            return Ok(CopyStep::Waiting);
+        }
         Err(err) => {
             tracing::warn!(task_id = %task.task_id, error = %err, "leader trade not copied");
             ctx.telemetry.emit(
@@ -2408,6 +2417,12 @@ async fn evaluate_and_execute_for_task(
     }
 
     Ok(CopyStep::Done)
+}
+
+/// Whether an order was refused only because a book could not be read just then.
+fn is_missing_price(reason: &str) -> bool {
+    reason == "account_loss_liquidation_valuation_unavailable"
+        || reason.starts_with("market_quote_unavailable:")
 }
 
 /// Shares to sell for an exit of `share` out of `owned`, given the smallest order of the market.

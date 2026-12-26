@@ -107,8 +107,10 @@ impl IntentRegistry {
                 "scoped intent reservations cannot be negative".into(),
             ));
         }
+        // After an error nothing was sent, or the order is in the database, whose lock refuses a
+        // second one. So the same trade may be tried again.
         if let Some(existing_state) = self.states.get(key_trimmed)
-            && *existing_state != IntentState::Idle
+            && !matches!(*existing_state, IntentState::Idle | IntentState::Error)
         {
             return Err(BotError::Conflict(format!(
                 "intent_key already exists in state {:?}",

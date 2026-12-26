@@ -14,8 +14,6 @@ balance_policy_reserve_floor: 35
 # Largest order: this share of the equity, but at most this amount.
 balance_policy_hard_cap_pct: 0.05
 balance_policy_hard_cap_ceiling: 17.5
-# true allows a second buy of a position that is already held.
-balance_policy_allow_pyramiding: false
 
 # Loss of today, in percent of the equity, that stops new buys until tomorrow.
 max_daily_drawdown_pct: 10

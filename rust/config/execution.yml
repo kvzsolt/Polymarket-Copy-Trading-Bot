@@ -3,3 +3,5 @@
 trading_mode: paper
 # true stops new orders. Stop-losses go on.
 kill_switch: false
+# A buy of a followed trader older than this is not copied. Exits are always copied.
+max_buy_delay_seconds: 120

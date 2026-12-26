@@ -13,7 +13,10 @@ trader discovery. The two do not share configuration files or a database.
 - **Sees leader trades on chain.** It reads `OrderFilled` events from any Polygon WebSocket and
   reads missed blocks again after a lost connection. With a Bravado key, a task can also copy
   trades that are still pending.
-- **Copies buys and sells.** When a leader sells 30 % of a position, you sell 30 % of yours.
+- **Copies buys and sells.** When a leader sells 30 % of a position, you sell 30 % of what the bot
+  bought. Shares you bought yourself are never touched.
+- **Refuses bad copies:** a buy that is older than two minutes, or whose price has moved further
+  from the leader's than the trader file allows.
 - **Sizes each trade** by a fixed amount, a percentage, or in proportion to the leader's balance.
 - **Limits the risk** per order, market, event, category, leader and day, and keeps a reserve.
 - **Exits on its own** with stop-loss, take-profit and trailing stop per trader.
@@ -22,8 +25,8 @@ trader discovery. The two do not share configuration files or a database.
 
 ## Start in paper mode
 
-You need Rust 1.100, PostgreSQL 16 and a Polygon WebSocket address (`wss://`), for example from
-Alchemy, Infura or QuickNode.
+You need Rust 1.100 and PostgreSQL 16. Trades are read from a free public Polygon node until you
+set your own.
 
 ```bash
 cd rust
@@ -34,7 +37,7 @@ createuser --pwprompt pmcopy        # or: POSTGRES_PASSWORD=... docker compose u
 createdb --owner pmcopy pmcopy
 
 cp secrets.env.example secrets.env
-chmod 600 secrets.env               # fill in the DSN, the WebSocket and your wallet address
+chmod 600 secrets.env               # fill in the DSN and your wallet address
 
 cp config/traders/trader.yml.example config/traders/whale.yml   # set the wallet to copy
 
@@ -55,9 +58,24 @@ Live mode sends real orders with real money.
 2. Set `PMCOPY_ENVIRONMENT=live`, `PMCOPY__WALLET__PRIVATE_KEY` and
    `PMCOPY__WALLET__FUNDER_ADDRESS`. The wallet must be a Polymarket deposit wallet that has
    traded before, so that its approvals exist.
-3. Set the limits in `config/risk.yml` to your account. The defaults suit about 350 USDC.
-4. Run `./pmcopy tasks sync`, `./pmcopy trading resume --confirm LIVE --reason "go live"`,
+3. Set a Polygon endpoint of your own in `secrets.env`. A free public one can be slow or refuse
+   requests when you need it.
+4. Set the limits in `config/risk.yml` to your account. The defaults suit about 350 USDC.
+5. Run `./pmcopy tasks sync`, `./pmcopy trading resume --confirm LIVE --reason "go live"`,
    `./pmcopy doctor --live`, then `./pmcopy run`.
+
+## Good to know
+
+- **Won positions** count with their full value, but the money is free only after you redeem them,
+  on the website or with `pmcopy redeem --execute`.
+- **After more than three hours offline** the bot skips what it missed and says so in the log
+  (`trades_missed`). Check then whether the traders still hold your open positions.
+- **Orders have a minimum of 5 shares.** A smaller part of an exit is rounded up to it, and a rest
+  that could not be sold any more goes along.
+- **After a crash** the next start first clears up every order without a result. That can take a
+  few minutes.
+- **Not supported:** trading against a trader, limit orders, and copying splits, merges and
+  conversions. A trader file that asks for them is refused.
 
 ## Stops
 

@@ -645,6 +645,18 @@ async fn execute_command(
                 "data": origins.data,
             }));
 
+            let mut asked = vec![("polygon_node", ask_polygon_node(&cfg).await)];
+            if live {
+                asked.push(("polymarket_account", ask_polymarket_account(&cfg).await));
+            }
+            for (check, answer) in asked {
+                blocked |= answer.is_err();
+                checks.push(match answer {
+                    Ok(detail) => json!({"check": check, "status": "ok", "detail": detail}),
+                    Err(detail) => json!({"check": check, "status": "blocked", "detail": detail}),
+                });
+            }
+
             let overall = if blocked { "blocked" } else { "ok" };
             Ok((
                 if blocked { 1 } else { 0 },
@@ -1496,10 +1508,12 @@ async fn execute_command(
                         "redeem --execute requires execution.trading_mode == 'live'".into(),
                     ));
                 }
-                if relayer_api_key.is_empty() || relayer_api_addr.is_empty() {
+                let has_relayer_key = !relayer_api_key.is_empty() && !relayer_api_addr.is_empty();
+                if !has_relayer_key && build_relayer_builder_credentials(&cfg).is_none() {
                     return Err((
                         1,
-                        "redeem --execute requires redemption relayer credentials".into(),
+                        "redeem --execute needs the relayer key or the builder key of redemption.*"
+                            .into(),
                     ));
                 }
             }
@@ -1841,6 +1855,53 @@ async fn run_reconcile_cmd(
     }
 
     Ok((0, Some(report)))
+}
+
+/// Latest block of the configured Polygon endpoint.
+async fn ask_polygon_node(cfg: &AppConfig) -> Result<String, String> {
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|error| error.to_string())?;
+    let request = json!({"jsonrpc": "2.0", "id": 1, "method": "eth_blockNumber", "params": []});
+    let response = client
+        .post(cfg.polymarket_rpc_url())
+        .json(&request)
+        .send()
+        .await
+        .map_err(|error| format!("polymarket.rpc_url: {}", error.without_url()))?;
+    let status = response.status();
+    let answer = read_bounded_json_response(response, 65_536)
+        .await
+        .unwrap_or_default();
+    match answer.get("result").and_then(Value::as_str) {
+        Some(block) => Ok(format!("latest block {block}")),
+        None => Err(format!("polymarket.rpc_url answers HTTP {status}")),
+    }
+}
+
+/// Cash of the wallet, read the way the live bot reads it: with its key and API credentials.
+async fn ask_polymarket_account(cfg: &AppConfig) -> Result<String, String> {
+    let text = |error: BotError| error.to_string();
+    let transport = build_polymarket_transport(cfg).map_err(text)?;
+    let (signer, _, _) = build_execution_signer_mode(cfg, "live").map_err(text)?;
+    let session = obtain_l2_session(cfg, &transport, &signer)
+        .await
+        .map_err(text)?;
+    let clob = PolymarketClobClient::new(transport, session);
+    if cfg.enforce_geoblock() && clob.is_geoblocked().await.map_err(text)? {
+        return Err("Polymarket does not allow trading from this place".into());
+    }
+    let cash = DirectClobGateway::new(clob)
+        .get_collateral_balance_usdc(3, Utc::now().timestamp())
+        .await
+        .map_err(text)?
+        .unwrap_or_default();
+    if cash.is_zero() {
+        return Err("the wallet has no cash; is wallet.funder_address the deposit wallet?".into());
+    }
+    Ok(format!("{cash} USDC to trade"))
 }
 
 async fn connect_only(cfg: &AppConfig) -> Result<sqlx::PgPool, String> {

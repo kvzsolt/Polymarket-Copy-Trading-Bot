@@ -27,7 +27,6 @@ pub struct AccountCapPolicy {
     pub hard_cap_pct: Decimal,
     pub hard_cap_ceiling: Decimal,
     pub max_open_positions: usize,
-    pub allow_pyramiding: bool,
 }
 
 impl Default for AccountCapPolicy {
@@ -38,7 +37,6 @@ impl Default for AccountCapPolicy {
             hard_cap_pct: Decimal::new(15, 2),  // 0.15
             hard_cap_ceiling: Decimal::from(8), // $8
             max_open_positions: 12,
-            allow_pyramiding: false,
         }
     }
 }
@@ -98,10 +96,6 @@ impl AccountCapPolicy {
                 .max(Decimal::ZERO),
             max_open_positions: usize::try_from(raw_max_open)
                 .unwrap_or(defaults.max_open_positions),
-            allow_pyramiding: cfg.bool_at(
-                &["risk", "balance_policy_allow_pyramiding"],
-                defaults.allow_pyramiding,
-            ),
         }
     }
 
@@ -1211,7 +1205,6 @@ mod dual_scope_permission_tests {
                 "balance_policy_reserve_floor": "35",
                 "balance_policy_hard_cap_pct": "0.05",
                 "balance_policy_hard_cap_ceiling": "17.5",
-                "balance_policy_allow_pyramiding": true,
                 "max_market_exposure_usdc": "35",
                 "max_event_exposure_usdc": "70",
                 "max_category_exposure_usdc": "210",
@@ -1230,7 +1223,6 @@ mod dual_scope_permission_tests {
         assert_eq!(cap.reserve_floor, Decimal::from(35));
         assert_eq!(cap.hard_cap_pct, Decimal::new(5, 2));
         assert_eq!(cap.hard_cap_ceiling, Decimal::new(175, 1));
-        assert!(cap.allow_pyramiding);
 
         let adm = AccountRiskAdmission::from_config(&cfg);
         assert_eq!(adm.limits.max_market_usdc, Decimal::from(35));

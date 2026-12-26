@@ -2315,6 +2315,22 @@ async fn trades_in_quick_succession_are_all_copied() {
     bot.engine.shutdown().await.expect("shutdown");
 }
 
+/// The leader leaves while nobody bids. The copy follows as soon as somebody does.
+#[tokio::test]
+async fn an_exit_without_a_buyer_is_made_up_for() {
+    let bot = Bot::start("live", |trader| trader).await;
+    bot.leader(OrderSide::Buy, MARKET, "a1").await;
+    bot.wait_for(SHARES, "10.00", "copied").await;
+    bot.venue.end_market(MARKET);
+    tokio::time::sleep(A_PRICE_EXPIRES).await;
+    bot.leader(OrderSide::Sell, MARKET, "b1").await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(bot.value(FILLS).await, "1", "no buyer yet");
+    bot.venue.set_bid(MARKET, 45);
+    bot.wait_for(SHARES, "0.00", "sold to the first one").await;
+    bot.engine.shutdown().await.expect("shutdown");
+}
+
 /// Shares the user bought by hand are not the bot's to sell, and neither an old trade nor one
 /// whose price ran away is copied.
 #[tokio::test]

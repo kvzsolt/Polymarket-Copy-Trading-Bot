@@ -1,7 +1,9 @@
 # docker compose up -d postgres     database only, for a bot that runs on the host
 # docker compose up -d --build      database and bot
 #
-# Both services read secrets.env settings; POSTGRES_PASSWORD must match the password in the DSN.
+# Compose needs POSTGRES_PASSWORD itself: export it, or put it into a file named .env next to this
+# one. The bot in the container builds its database address from it. A bot on the host needs the
+# same password in the DSN of secrets.env.
 services:
   postgres:
     image: postgres:16-alpine
