@@ -25,6 +25,7 @@ from pmcopy.orchestrators.lifecycle.startup_health import (
     normalize_startup_order_statuses,
     perform_startup_health_check,
     reconcile_persisted_positions_to_live,
+    _summarize_order_status_counts,
 )
 from pmcopy.storage.postgres.orders_repo import OrderSubmissionRecord, OrdersRepo
 from pmcopy.storage.postgres.positions_repo import PositionRecord, PositionsRepo
@@ -491,3 +492,19 @@ def test_position_sync_check_fetch_failed_reports_error():
     )
     item = _position_sync_check(sync)
     assert item.status == "error"
+
+
+def test_orders_on_the_exchange_do_not_count_as_failed():
+    """The names the reconciler stores for orders that rest, are matched or are filled."""
+    summary = _summarize_order_status_counts(
+        {
+            "filled_reconciled": 18,
+            "order_live": 1,
+            "matched_pending_confirmation": 1,
+            "trade_mined": 1,
+            "trade_retrying": 1,
+            "terminal_failed": 2,
+        }
+    )
+
+    assert summary == {"successful": 22, "failed": 2}

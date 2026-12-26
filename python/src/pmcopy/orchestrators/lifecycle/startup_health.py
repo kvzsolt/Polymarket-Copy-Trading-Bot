@@ -32,6 +32,12 @@ _SUCCESS_ORDER_STATUSES = {
     "submitted_unconfirmed",
     "partially_filled",
     "filled",
+    # Written by the reconciler, see ``reconciliation_models``.
+    "order_live",
+    "matched_pending_confirmation",
+    "trade_mined",
+    "trade_retrying",
+    "filled_reconciled",
     "cancelled",
     "rejected",
     "duplicate_ignored",
