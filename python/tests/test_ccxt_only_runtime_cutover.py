@@ -273,7 +273,7 @@ def test_paper_mode_cannot_perform_live_writes() -> None:
 def test_ci_mypy_gate_no_longer_lists_sdk_gateway() -> None:
     """The CI mypy allowlist must not reference the deleted SDK gateway."""
 
-    workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    workflow = (ROOT.parent / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert "clob_v2_gateway.py" not in workflow
     assert "src/pmcopy/integrations/polymarket/ccxt_prediction_client.py" in workflow
     assert "src/pmcopy/integrations/polymarket/venue_runtime.py" in workflow

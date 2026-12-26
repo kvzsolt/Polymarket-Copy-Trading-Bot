@@ -211,7 +211,7 @@ def test_ci_smoke_seeds_both_secret_files_before_compose_config() -> None:
     """``docker compose config`` fails on a missing env_file, so CI must
     create both files — and still never print the rendered (populated)
     configuration."""
-    workflow = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    workflow = (REPO_ROOT.parent / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     step = workflow.split("- name: docker compose config", maxsplit=1)[1].split(
         "- name: docker build", maxsplit=1
     )[0]

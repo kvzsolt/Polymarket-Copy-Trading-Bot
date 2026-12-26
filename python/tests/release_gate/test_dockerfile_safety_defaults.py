@@ -80,7 +80,7 @@ def dockerignore_text() -> str:
 
 @pytest.fixture(scope="module")
 def ci_workflow_text() -> str:
-    return (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text()
+    return (REPO_ROOT.parent / ".github" / "workflows" / "ci.yml").read_text()
 
 
 def test_dockerfile_does_not_enable_live_trading(dockerfile_text: str) -> None:

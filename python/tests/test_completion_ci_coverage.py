@@ -10,7 +10,7 @@ import yaml
 
 @pytest.mark.parametrize("event", ["push", "pull_request"])
 def test_ci_covers_implementation_branch(event: str) -> None:
-    workflow = yaml.safe_load(Path(".github/workflows/ci.yml").read_text())
+    workflow = yaml.safe_load(Path("../.github/workflows/ci.yml").read_text())
     triggers = workflow.get("on", workflow.get(True))
     assert any(
         fnmatchcase("feature/hybrid-ccxt-implementation", pattern)
@@ -19,6 +19,6 @@ def test_ci_covers_implementation_branch(event: str) -> None:
 
 
 def test_ci_adapter_test_files_exist() -> None:
-    workflow = Path(".github/workflows/ci.yml").read_text()
+    workflow = Path("../.github/workflows/ci.yml").read_text()
     for filename in re.findall(r"tests/[\w/]+\.py", workflow):
         assert Path(filename).is_file(), filename

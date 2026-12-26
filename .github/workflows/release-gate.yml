@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    working-directory: python
+
 jobs:
   release-gate:
     name: release-gate (py${{ matrix.python-version }})
@@ -23,6 +27,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
+          cache-dependency-path: python/requirements.txt
       - name: install
         # Install from the generated lock export (requirements.txt) so the
         # release tier exercises exactly what uv.lock resolves — not a fresh
@@ -37,4 +42,4 @@ jobs:
       - name: pytest (release-gate suite)
         run: pytest -m "release_gate" --maxfail=1 -q
       - name: gate result
-        run: echo "release-gate passed — live trading remains operator-gated per CLAUDE.md"
+        run: echo "release-gate passed — live trading remains operator-gated"

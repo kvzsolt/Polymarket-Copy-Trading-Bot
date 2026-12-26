@@ -117,7 +117,7 @@ def test_ratchet_scope_covers_the_documented_three_targets() -> None:
 
 
 def test_ci_ratchet_step_runs_the_per_file_script_as_one_blocking_step() -> None:
-    workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    workflow = (ROOT.parent / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     # Bound the step text at the next job definition so later jobs' cleanup
     # steps (which legitimately keep `|| true` under `if: always()`) don't
     # leak into this step's contract.
