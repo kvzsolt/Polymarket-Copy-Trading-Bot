@@ -196,3 +196,22 @@ def test_exit_ids_of_two_positions_differ_within_the_stored_length() -> None:
 
     assert first[:160] != second[:160]
     assert len(f"{first}#12") <= 160
+
+
+@pytest.mark.asyncio
+async def test_a_node_that_cannot_be_reached_at_the_start_is_not_flooded() -> None:
+    attempts = 0
+
+    def connect(_url: str) -> Any:
+        nonlocal attempts
+        attempts += 1
+        raise OSError("no route to host")
+
+    client = AlchemyMultiplexWebSocket(
+        ws_url="wss://polygon.example/key", connect_factory=connect, reconnect_min_delay=0.1
+    )
+    await client.start({"logs_maker": SlotSubscription(["logs", {"topics": ["x"]}], AsyncMock())})
+    await asyncio.sleep(0.25)
+    await client.stop()
+
+    assert 2 <= attempts <= 3

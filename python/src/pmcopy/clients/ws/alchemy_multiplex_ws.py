@@ -452,6 +452,8 @@ class AlchemyMultiplexWebSocket:
                 self._notify_reconnect_scheduled(stream_name)
                 jitter = random.uniform(0.85, 1.15)
                 delay = min(self._reconnect_delay * jitter, self._reconnect_max_delay)
+                # Only a wake-up from now on may end the pause: an old one would end every pause.
+                self._wake_event.clear()
                 try:
                     self._in_reconnect_backoff = True
                     wake_waiter = asyncio.create_task(self._wake_event.wait())
