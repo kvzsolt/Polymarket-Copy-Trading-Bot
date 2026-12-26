@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import orjson
 import time
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
@@ -32,6 +31,7 @@ from pmcopy.services.observability.metrics import (
     metrics,
 )
 from pmcopy.services.execution.user_order_evidence import UserOrderEvidenceParser
+from pmcopy.utils import json_codec
 from pmcopy.utils.logger import get_logger
 
 if TYPE_CHECKING:
@@ -188,7 +188,7 @@ class UserWebSocket:
                 "passphrase": self._api_creds.get("api_passphrase", ""),
             },
         }
-        await ws.send(orjson.dumps(auth_payload).decode())
+        await ws.send(json_codec.dumps(auth_payload))
         logger.info("UserWS: authentication sent")
         # Polymarket user WS has no auth-ack response; connection alive = authenticated.
         if not self._authenticated:
@@ -267,8 +267,8 @@ class UserWebSocket:
             return
 
         try:
-            data = orjson.loads(raw_msg)
-        except (orjson.JSONDecodeError, TypeError):
+            data = json_codec.loads(raw_msg)
+        except (json_codec.JSONDecodeError, TypeError):
             logger.debug("UserWS: non-JSON message rejected")
             return
 

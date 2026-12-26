@@ -1,0 +1,19 @@
+# ccxt 4.5.92 installs orjson, which has no fixed release. The bot never loads it: see
+# src/pmcopy/__init__.py and tests/test_json_codec.py. Remove these entries with the update to a
+# ccxt release that makes orjson optional (4.5.99 or later).
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-4403"
+reason = "orjson is installed by ccxt but blocked from being imported"
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-4404"
+reason = "orjson is installed by ccxt but blocked from being imported"
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-4405"
+reason = "orjson is installed by ccxt but blocked from being imported"
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-4406"
+reason = "orjson is installed by ccxt but blocked from being imported"

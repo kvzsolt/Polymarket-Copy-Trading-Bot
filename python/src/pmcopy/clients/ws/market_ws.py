@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import orjson
 import time
 from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Any, Callable, Coroutine, Iterable
@@ -24,6 +23,7 @@ from websockets.exceptions import ConnectionClosed, ConnectionClosedError, Conne
 
 from pmcopy.services.observability.metrics import METRIC_WSS_HEARTBEAT_STALL, METRIC_WSS_RECONNECT, metrics
 from pmcopy.clients.ws.market_book_decoder import MarketBookDecoder
+from pmcopy.utils import json_codec
 from pmcopy.utils.logger import get_logger
 
 try:
@@ -145,14 +145,14 @@ class MarketWebSocket:
             with contextlib.suppress(ConnectionClosed, OSError):
                 async with self._send_lock:
                     await ws.send(
-                        orjson.dumps(
+                        json_codec.dumps(
                             {
                                 "assets_ids": new_ids,
                                 "operation": "subscribe",
                                 "level": 2,
                                 "custom_feature_enabled": True,
                             }
-                        ).decode()
+                        )
                     )
                 logger.info("MarketWS: dynamically subscribed to %d asset(s)", len(new_ids))
 
@@ -168,12 +168,12 @@ class MarketWebSocket:
             with contextlib.suppress(ConnectionClosed, OSError):
                 async with self._send_lock:
                     await ws.send(
-                        orjson.dumps(
+                        json_codec.dumps(
                             {
                                 "assets_ids": remove_ids,
                                 "operation": "unsubscribe",
                             }
-                        ).decode()
+                        )
                     )
                 logger.info("MarketWS: dynamically unsubscribed from %d asset(s)", len(remove_ids))
         for asset_id in remove_ids:
@@ -283,7 +283,7 @@ class MarketWebSocket:
             "custom_feature_enabled": True,
         }
         async with self._send_lock:
-            await ws.send(orjson.dumps(payload).decode())
+            await ws.send(json_codec.dumps(payload))
         logger.info("MarketWS: subscribed to %d asset(s)", len(snapshot_ids))
 
     async def _heartbeat(self, ws: Any) -> None:
@@ -380,8 +380,8 @@ class MarketWebSocket:
             return
 
         try:
-            data = orjson.loads(raw_msg)
-        except (orjson.JSONDecodeError, TypeError):
+            data = json_codec.loads(raw_msg)
+        except (json_codec.JSONDecodeError, TypeError):
             logger.debug("MarketWS: non-JSON message rejected")
             self._mark_all_stale("invalid_frame")
             return

@@ -22,7 +22,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import orjson
 import random
 from typing import Any, Callable, Coroutine, Protocol, runtime_checkable
 from urllib.parse import urlparse
@@ -34,6 +33,7 @@ from websockets.exceptions import (
     ConnectionClosedOK,
 )
 
+from pmcopy.utils import json_codec
 from pmcopy.utils.logger import get_logger, redact_error_detail
 from pmcopy.adapters.time.clock import SystemReceiptClock
 from pmcopy.interfaces.source_time import ReceiptClock
@@ -211,7 +211,7 @@ class OnchainWebSocket:
             "method": "eth_subscribe",
             "params": self._subscribe_params,
         }
-        await ws.send(orjson.dumps(request).decode())
+        await ws.send(json_codec.dumps(request))
         # Wait for the subscription ack. The first frame after the request is
         # the ack (``{"id":1,"result":"<sub_id>"}``); subsequent frames are
         # notifications. We read synchronously here with a timeout.
@@ -221,8 +221,8 @@ class OnchainWebSocket:
             logger.warning("OnchainWS[%s]: subscribe ack timed out", self._name)
             raise ConnectionClosed(None, None) from exc  # trigger reconnect
         try:
-            ack = orjson.loads(raw)
-        except (orjson.JSONDecodeError, TypeError) as exc:
+            ack = json_codec.loads(raw)
+        except (json_codec.JSONDecodeError, TypeError) as exc:
             logger.warning("OnchainWS[%s]: non-JSON acknowledgement rejected", self._name)
             raise ConnectionClosed(None, None) from exc
         if not isinstance(ack, dict) or "result" not in ack:
@@ -270,8 +270,8 @@ class OnchainWebSocket:
         if raw in ("", b""):
             return
         try:
-            data = orjson.loads(raw)
-        except (orjson.JSONDecodeError, TypeError):
+            data = json_codec.loads(raw)
+        except (json_codec.JSONDecodeError, TypeError):
             logger.debug("OnchainWS[%s]: non-JSON frame rejected", self._name)
             return
         if not isinstance(data, dict):

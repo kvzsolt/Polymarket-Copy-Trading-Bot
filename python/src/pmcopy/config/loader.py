@@ -13,7 +13,6 @@ from io import StringIO
 from pathlib import Path
 from typing import Any
 
-import orjson
 import yaml
 from dotenv import dotenv_values
 from pydantic import BaseModel, ConfigDict, SecretStr, TypeAdapter, ValidationError, model_validator
@@ -52,6 +51,7 @@ from pmcopy.config.validators import (
     AppConfigSemanticValidator,
     DetectionModeResolver,
 )
+from pmcopy.utils import json_codec
 from pmcopy.utils.packaged_resources import deployment_root, packaged_dir
 
 # Service-owned layered configuration loader.
@@ -197,8 +197,8 @@ class _LayeredModel(BaseModel):
             if not isinstance(raw, str):
                 continue
             try:
-                cursor[leaf] = orjson.loads(raw)
-            except orjson.JSONDecodeError as exc:
+                cursor[leaf] = json_codec.loads(raw)
+            except json_codec.JSONDecodeError as exc:
                 raise ValueError(
                     f"{'.'.join(path)} must be valid JSON when set by environment"
                 ) from exc

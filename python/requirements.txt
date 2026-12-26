@@ -136,10 +136,8 @@ multidict==6.9.1
     #   aiohttp
     #   ccxt
     #   yarl
-orjson==3.13.0
-    # via
-    #   ccxt
-    #   polymarket-copy-trading-bot
+orjson==3.13.0 ; implementation_name == 'cpython' and platform_machine in 'x86_64 AMD64 aarch64 arm64 armv7l i686 ppc64le s390x'
+    # via ccxt
 packaging==26.3
     # via pytest
 parsimonious==0.10.0

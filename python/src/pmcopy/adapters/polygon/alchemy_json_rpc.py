@@ -10,11 +10,11 @@ import contextlib
 from dataclasses import dataclass
 from enum import StrEnum
 
-import orjson
 
 from pmcopy.domain.source_transactions import EvmHead, EvmReceipt, ReceiptStatus
 from pmcopy.interfaces.evm_events import EvmEventSink, JsonRpcSocket
 from pmcopy.interfaces.source_transactions import Clock
+from pmcopy.utils import json_codec
 
 
 class AlchemyRpcError(RuntimeError):
@@ -313,7 +313,7 @@ class AlchemyJsonRpcSession:
         }
         try:
             async with self._send_lock:
-                await self._socket.send(orjson.dumps(request).decode("utf-8"))
+                await self._socket.send(json_codec.dumps(request))
             async with asyncio.timeout(self._request_timeout_seconds):
                 return await future
         except BaseException:
@@ -356,8 +356,8 @@ class AlchemyJsonRpcSession:
     async def _handle_frame(self, raw: str | bytes) -> None:
         receipt = self._receipt_clock.capture()
         try:
-            payload = orjson.loads(raw)
-        except (orjson.JSONDecodeError, TypeError):
+            payload = json_codec.loads(raw)
+        except (json_codec.JSONDecodeError, TypeError):
             return
         if not isinstance(payload, dict):
             return

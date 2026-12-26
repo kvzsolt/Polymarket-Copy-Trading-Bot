@@ -22,13 +22,13 @@ async def test_socket_samples_injected_receipt_before_decoding_and_overwrites_pr
             order.append("capture")
             return receipt
 
-    original_loads = module.orjson.loads
+    original_loads = module.json_codec.loads
 
     def decode(raw):
         order.append("decode")
         return original_loads(raw)
 
-    monkeypatch.setattr(module.orjson, "loads", decode)
+    monkeypatch.setattr(module.json_codec, "loads", decode)
     sink = AsyncMock()
     socket = OnchainWebSocket(
         ws_url="wss://unused.invalid",

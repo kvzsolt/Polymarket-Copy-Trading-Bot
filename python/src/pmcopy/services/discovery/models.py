@@ -7,7 +7,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-import orjson
+from pmcopy.utils import json_codec
+
 
 
 @dataclass(slots=True)
@@ -102,7 +103,7 @@ def discovery_config_hash(config: Any) -> str:
     )
     if isinstance(payload, dict):
         payload = {section: payload.get(section) for section in decision_sections}
-    return hashlib.sha256(orjson.dumps(payload, option=orjson.OPT_SORT_KEYS)).hexdigest()
+    return hashlib.sha256(json_codec.dumps(payload, sort_keys=True).encode()).hexdigest()
 
 
 __all__ = ["Candidate", "DiscoveryRepository", "discovery_config_hash"]

@@ -10,14 +10,14 @@ from decimal import Decimal
 from typing import Any
 
 import asyncpg
-import orjson
 
 from pmcopy.interfaces.repositories import AbstractDiscoveryRepository
 from pmcopy.services.discovery.models import Candidate
+from pmcopy.utils import json_codec
 
 
 def _json(value: Any) -> str:
-    return orjson.dumps(value, option=orjson.OPT_SORT_KEYS).decode("utf-8")
+    return json_codec.dumps(value, sort_keys=True)
 
 
 def _decoded(value: Any, default: Any) -> Any:
@@ -29,8 +29,8 @@ def _decoded(value: Any, default: Any) -> Any:
         value = value.tobytes()
     if isinstance(value, (bytes, bytearray, str)):
         try:
-            return orjson.loads(value)
-        except orjson.JSONDecodeError:
+            return json_codec.loads(value)
+        except json_codec.JSONDecodeError:
             return default
     return default
 

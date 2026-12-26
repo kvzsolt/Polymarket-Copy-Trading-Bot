@@ -25,7 +25,6 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
 
-import orjson
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed
 
@@ -33,6 +32,7 @@ from pmcopy.adapters.time.clock import SystemReceiptClock
 from pmcopy.clients.ws.onchain_ws import OnchainWsStateListener
 from pmcopy.interfaces.source_time import ReceiptClock
 from pmcopy.services.onchain_detection.alchemy_ws_meter import AlchemyWsMeter
+from pmcopy.utils import json_codec
 from pmcopy.utils.logger import get_logger, redact_error_detail
 
 logger = get_logger("AlchemyMultiplexWS")
@@ -80,7 +80,7 @@ def _default_connect_factory(ws_url: str) -> Any:
 
 
 def _canonical_params_bytes(params: Sequence[Any]) -> bytes:
-    return orjson.dumps(list(params), option=orjson.OPT_SORT_KEYS)
+    return json_codec.dumps(list(params), sort_keys=True).encode()
 
 
 @dataclass(frozen=True, slots=True)
@@ -528,14 +528,14 @@ class AlchemyMultiplexWebSocket:
         loop = asyncio.get_running_loop()
         fut: asyncio.Future[Any] = loop.create_future()
         self._pending_rpc[req_id] = fut
-        payload = orjson.dumps(
+        payload = json_codec.dumps(
             {
                 "jsonrpc": "2.0",
                 "id": req_id,
                 "method": method,
                 "params": params,
             }
-        ).decode("utf-8")
+        )
         try:
             async with self._send_lock:
                 await ws.send(payload)
@@ -568,8 +568,8 @@ class AlchemyMultiplexWebSocket:
                     self._breaker_event.set()
 
             try:
-                msg = orjson.loads(raw)
-            except orjson.JSONDecodeError:
+                msg = json_codec.loads(raw)
+            except json_codec.JSONDecodeError:
                 continue
 
             if not isinstance(msg, dict):
