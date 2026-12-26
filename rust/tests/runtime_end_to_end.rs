@@ -2239,7 +2239,7 @@ async fn a_trade_that_fails_on_the_chain_blocks_nothing() {
     let ended = "SELECT COUNT(*)::text FROM orders WHERE status = 'cancelled'";
     bot.wait_for(ended, "1", "final").await;
     let reserved = "SELECT COUNT(*)::text FROM order_reservations WHERE status = 'active'";
-    assert_eq!(bot.value(reserved).await, "0");
+    bot.wait_for(reserved, "0", "money released").await;
     *bot.venue.failing.lock().expect("failing") = false;
     bot.leader(OrderSide::Buy, MARKET, "a2").await;
     let lots = "SELECT COUNT(*)::text FROM copy_task_risk_lots";
