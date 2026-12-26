@@ -216,6 +216,7 @@ async def build_trading_context(
         market_quotes=getattr(user_state, "market_store", None),
         holdings_reader=DataApiPositionSizeReader(_get_http_client),
         balance_regime=getattr(user_state, "balance_regime", None),
+        day_equity=getattr(user_state, "day_equity", None),
         telemetry=_user_state_telemetry(user_state),
         leader_wallet=follow.leader_id,
         slippage_tolerance_bps=int(config.execution.slippage_tolerance * 100),

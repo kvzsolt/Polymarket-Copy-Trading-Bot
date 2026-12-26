@@ -32,7 +32,8 @@ adaptive_max_percent: 0.0
 # Leader notional that saturates trade_size adaptation. Lower reaches maximum
 # sooner; higher scales more gradually.
 adaptive_threshold_usdc: 500.0
-# Minimum final BUY. Higher avoids dust but rejects more small copies.
+# Minimum BUY. A copy that the strategy sizes below it is skipped, not raised.
+# Higher avoids dust but skips more small copies.
 buy_min_amount: 5.0
 # 5 % of the 350 pUSD bankroll — the moderate-profile per-copy cap.
 buy_max_amount: 17.5

@@ -64,3 +64,15 @@ class CachedMarkPolicy:
         if bid is None or ask is None or not Decimal(0) < bid <= ask < Decimal(1):
             return None
         return (bid + ask) / Decimal(2)
+
+    @staticmethod
+    def last_bid(source: MarketQuoteSource | None, token_id: str) -> Decimal | None:
+        """Return the last seen best bid whatever its age, zero for a book without bids.
+
+        None means that no price was ever seen.
+        """
+        quote = None if source is None else source.get_quote(token_id)
+        if quote is None:
+            return None
+        bid = PerformanceUnits.finite(quote.best_bid)
+        return bid if bid is not None and Decimal(0) < bid < Decimal(1) else Decimal(0)

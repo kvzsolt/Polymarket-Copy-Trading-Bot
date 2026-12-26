@@ -42,9 +42,9 @@ import asyncio
 import threading
 import time
 from collections import deque
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
-from typing import Iterable
 
 from pmcopy.utils.logger import get_logger
 
@@ -93,6 +93,10 @@ def _to_decimal(value: object, default: str = "0") -> Decimal:
         )
         return Decimal(default)
     return result
+
+
+SpendingHistory = Callable[[float], Awaitable[Iterable[tuple[float, Decimal]]]]
+"""Reads time and amount of every BUY since an epoch second."""
 
 
 class _DailySpendLedger:
@@ -171,11 +175,14 @@ class BalanceRegime:
         max_daily_spend_usdc: Decimal | float | int = 0,
         min_balance_headroom_usdc: Decimal | float | int = 0,
         ledger: _DailySpendLedger | None = None,
+        history: SpendingHistory | None = None,
     ) -> None:
         self._max_position = _to_decimal(max_position_size_usdc)
         self._max_daily = _to_decimal(max_daily_spend_usdc)
         self._min_headroom = _to_decimal(min_balance_headroom_usdc)
         self._ledger = ledger or _DailySpendLedger()
+        # What earlier runs spent within the window; read once before the first BUY.
+        self._history = history
         # Held headroom by order id — populated by reserve(), consumed by
         # commit() / release().
         self._reservations: dict[str, Decimal] = {}
@@ -188,8 +195,11 @@ class BalanceRegime:
 
     # ------------------------------------------------------------------ API
     @classmethod
-    def from_config(cls, execution_cfg: object) -> "BalanceRegime":
+    def from_config(
+        cls, execution_cfg: object, *, history: SpendingHistory | None = None
+    ) -> "BalanceRegime":
         return cls(
+            history=history,
             max_position_size_usdc=getattr(execution_cfg, "max_position_size_usdc", 0),
             max_daily_spend_usdc=getattr(execution_cfg, "max_daily_spend_usdc", 0),
             min_balance_headroom_usdc=getattr(execution_cfg, "min_balance_headroom_usdc", 0),
@@ -393,6 +403,10 @@ class BalanceRegime:
         if not order_id:
             raise ValueError("reserve requires a non-empty order_id")
         async with self._async_lock:
+            if self._history is not None and self._max_daily > 0:
+                # An error stops this BUY: without the history the limit would start anew.
+                self.hydrate(await self._history(time.time() - _DAILY_WINDOW_SECONDS))
+                self._history = None
             decision = self.check_buy(
                 notional_usdc=notional_usdc,
                 free_cash_usdc=free_cash_usdc,

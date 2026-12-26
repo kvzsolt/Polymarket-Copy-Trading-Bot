@@ -9,6 +9,7 @@ from typing import Any
 
 from pmcopy.application.runtime_state import (
     resolve_account_execution_state,
+    resolve_reservations_repo,
 )
 from pmcopy.application.trading_context import TradingContext
 from pmcopy.config.app_config import AppConfig
@@ -22,6 +23,7 @@ from pmcopy.orchestrators.pipeline.pipeline_market_data import (
     _pipeline_facade_attr,
 )
 from pmcopy.services.risk.account_snapshot import AccountRiskSnapshot, AccountRiskSnapshotBuilder
+from pmcopy.services.risk.exposure_limits import exposure_headroom
 from pmcopy.services.risk.risk_engine import headroom_for_buy
 from pmcopy.utils import is_valid_clob_token_id
 from pmcopy.utils.logger import get_logger, print_warning, shorten_addr
@@ -499,6 +501,48 @@ async def _resolve_position_pct_cap(
     )
 
 
+async def _day_start_equity(context: TradingContext, equity_usdc: Decimal) -> Decimal | None:
+    """Return the configured day-start equity, or the first one seen on this UTC day."""
+
+    configured = Decimal(str(_trade_config(context).risk.day_start_equity_usdc))
+    if configured > 0:
+        return configured
+    source = getattr(context, "day_equity", None)
+    return None if source is None else await source.day_start(context.user_id, equity_usdc)
+
+
+async def _resolve_exposure_cap(
+    context: TradingContext,
+    signal: TradeSignal,
+    snapshot: AccountRiskSnapshot,
+) -> _BuyRiskCap:
+    """Apply the account limits that do not depend on the tiered policy."""
+
+    reservations = resolve_reservations_repo(context)
+    reserved = (
+        await reservations.active_buy_quote_by_market(context.user_id)
+        if reservations is not None
+        else {}
+    )
+    equity = snapshot.last_bid_equity_usdc
+    day_start = None if equity is None else await _day_start_equity(context, equity)
+    if day_start is None:
+        logger.warning("daily_loss_limit_not_checked | user=%s", context.user_id)
+    headroom = exposure_headroom(
+        snapshot=snapshot,
+        condition_id=signal.condition_id,
+        reserved_by_market=reserved,
+        day_start_equity_usdc=day_start,
+        risk=_trade_config(context).risk,
+    )
+    return _BuyRiskCap(
+        allow=headroom.allow,
+        reason=headroom.reason,
+        policy_name=headroom.policy_name,
+        cap_notional_usdc=headroom.cap_notional_usdc,
+    )
+
+
 async def _resolve_buy_risk_cap(
     context: TradingContext,
     leader_id: str,
@@ -516,9 +560,11 @@ async def _resolve_buy_risk_cap(
         or snapshot.leader_exposure_usdc is None
     ):
         missing_reason = "position_cost_basis_unavailable"
-    day_start_equity = Decimal(str(_trade_config(context).risk.day_start_equity_usdc))
-    if missing_reason is None and day_start_equity <= 0:
-        missing_reason = "account_day_start_equity_unavailable"
+    day_start_equity: Decimal | None = None
+    if missing_reason is None and equity_usdc is not None:
+        day_start_equity = await _day_start_equity(context, equity_usdc)
+        if day_start_equity is None:
+            missing_reason = "account_day_start_equity_unavailable"
     if missing_reason is not None:
         return _BuyRiskCap(
             allow=False,
@@ -526,7 +572,7 @@ async def _resolve_buy_risk_cap(
             policy_name="account_cap",
             cap_notional_usdc=Decimal(0),
         )
-    assert equity_usdc is not None
+    assert equity_usdc is not None and day_start_equity is not None
     assert snapshot.market_exposure_usdc is not None
     assert snapshot.leader_exposure_usdc is not None
     daily_loss_usdc = max(Decimal("0"), day_start_equity - equity_usdc)

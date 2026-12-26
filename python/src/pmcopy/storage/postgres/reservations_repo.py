@@ -626,6 +626,24 @@ class ReservationsRepo(AbstractReservationRepository):
             )
         return self._sum_decimal_rows(rows, "reserved_usdc")
 
+    async def active_buy_quote_by_market(self, user_id: str) -> dict[str, Decimal]:
+        """Return the collateral of buys on their way, by condition id."""
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                """
+                SELECT condition_id, reserved_usdc FROM order_reservations
+                WHERE user_id = $1 AND side = 'BUY' AND status = 'active'
+                """,
+                user_id,
+            )
+        quotes: dict[str, Decimal] = {}
+        for row in rows:
+            condition_id = str(row["condition_id"] or "")
+            quotes[condition_id] = quotes.get(condition_id, Decimal(0)) + Decimal(
+                str(row["reserved_usdc"] or "0")
+            )
+        return quotes
+
     @staticmethod
     def _sum_decimal_rows(rows: Iterable[asyncpg.Record], field: str) -> Decimal:
         total = Decimal("0")

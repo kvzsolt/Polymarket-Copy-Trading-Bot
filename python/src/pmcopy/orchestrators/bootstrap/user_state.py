@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 from dataclasses import dataclass, field
 from decimal import Decimal
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from pmcopy.application.runtime_state import (
@@ -42,6 +43,7 @@ from pmcopy.services.telemetry import TelemetryEmitters
 from pmcopy.services.trading.leader_performance import LeaderPerformanceReader
 from pmcopy.services.trading.trading_permission import TradingPermissionService
 from pmcopy.storage.postgres.copy_task_repository import PostgresCopyTaskRepository
+from pmcopy.storage.postgres.day_equity_repo import DayEquityRepo
 from pmcopy.storage.postgres.fills_repo import FillsRepo
 from pmcopy.storage.postgres.leader_performance_repository import PostgresLeaderPerformanceReader
 from pmcopy.storage.postgres.orders_repo import OrdersRepo
@@ -158,6 +160,7 @@ class UserRuntimeState:
     # and risk-monitor state shared across every per-leader TradingContext and
     # the protective risk context of this follower account.
     balance_regime: BalanceRegime | None = None
+    day_equity: DayEquityRepo | None = None
     account_execution_state: AccountExecutionRuntimeState = field(
         default_factory=AccountExecutionRuntimeState
     )
@@ -506,7 +509,12 @@ def build_user_state(
     )
 
     balance_regime = (
-        BalanceRegime.from_config(config.execution) if isinstance(config, AppConfig) else None
+        BalanceRegime.from_config(
+            config.execution,
+            history=partial(fills_repo.buy_spending_since, runtime_user.user_id),
+        )
+        if isinstance(config, AppConfig)
+        else None
     )
 
     return UserRuntimeState(
@@ -537,6 +545,7 @@ def build_user_state(
         ambiguous_recovery=ambiguous_recovery,
         position_coordinator=position_coordinator,
         balance_regime=balance_regime,
+        day_equity=DayEquityRepo(pool),
     )
 
 

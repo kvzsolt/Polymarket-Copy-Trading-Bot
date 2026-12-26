@@ -10,8 +10,8 @@
 # risk_mark_max_spread_bps 0 disables the bps-of-mid mark gate; the crossed-book
 # and risk_mark_max_abs_distance checks still apply (abs distance overridden below).
 enable_risk_mgmt: true
-# Keep balance-tiered BUY headroom off; base/account/execution caps still apply
-# through their active consumers.
+# Keep balance-tiered BUY headroom off; the max_* limits of config/risk.yml
+# (per market, per leader, open positions, daily loss) apply anyway.
 enable_balance_tiered_policy: false
 # Risk-layer BUY stop remains off.
 kill_switch: false

@@ -24,5 +24,6 @@ def test_catalog_lists_every_sql_migration_in_immutable_order() -> None:
         "20260917_11_evidence_transaction_outbox",
         "20261011_12_order_submission_identity",
         "20261011_13_account_execution_leases",
+        "20261226_14_account_day_equity",
     )
     assert all(migration.path.name == f"{migration.migration_id}.sql" for migration in migrations)

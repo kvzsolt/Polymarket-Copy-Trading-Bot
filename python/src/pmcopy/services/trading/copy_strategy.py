@@ -6,7 +6,8 @@ This module implements the account-level / non-task sizing contract consumed by
 * Unknown strategy names normalize to ``"proportional"``;
 * Tiered multipliers use explicit ``"min-max:multiplier"`` or ``"min+:multiplier"``
   ranges; and
-* Sub-minimum notionals uplift to ``min_order_usdc`` with ``below_minimum=True``.
+* Sub-minimum notionals uplift to ``min_order_usdc`` with ``below_minimum=True``; the BUY pipeline
+  skips such a copy.
 
 Mode-specific base notional calculation is encapsulated in narrow
 :class:`LegacyNotionalStrategy` subclasses while shared multiplier and min/max

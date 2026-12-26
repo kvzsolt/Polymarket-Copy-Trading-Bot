@@ -14,6 +14,7 @@ from pmcopy.application.runtime_state import (
 from pmcopy.config.app_config import AppConfig
 from pmcopy.interfaces.account_inventory import PositionSizeReader
 from pmcopy.services.accounts.balance_regime import BalanceRegime
+from pmcopy.services.risk.exposure_limits import DayStartEquitySource
 from pmcopy.services.copy_tasks.protective_runtime import TaskProtectivePositionManager
 from pmcopy.services.trading.copy_decision_service import CopyDecisionService
 from pmcopy.services.trading.copy_strategy import CopySizingResult, calculate_copy_notional
@@ -102,6 +103,7 @@ class TradingContext:
     execution_coordinator: ExecutionCoordinator | Any | None = None
     position_drift_service: PositionDriftService | Any | None = None
     balance_regime: BalanceRegime | None = None
+    day_equity: DayStartEquitySource | None = None
     telemetry: TelemetryEmitters = field(default_factory=TelemetryEmitters.disabled)
     leader_performance: LeaderPerformanceReader | None = None
     task_position_manager: TaskProtectivePositionManager | None = None

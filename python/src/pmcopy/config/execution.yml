@@ -92,8 +92,8 @@ circuit_failure_threshold: 15
 # (disabled): it measures gross submitted spend, so any non-zero value
 # would starve re-entries after a normal day of round trips.
 max_position_size_usdc: 20.0
-# Gross submitted BUY spend ceiling per day; 0 disables. A non-zero value does
-# not net SELL proceeds, so it can starve normal re-entry.
+# Gross submitted BUY spend ceiling per 24 hours, across restarts; 0 disables.
+# A non-zero value does not net SELL proceeds, so it can starve normal re-entry.
 max_daily_spend_usdc: 0.0
 # Free-cash floor kept after a BUY; 0 disables. Higher preserves reserve but
 # rejects more entries.

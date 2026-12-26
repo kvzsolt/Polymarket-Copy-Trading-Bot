@@ -275,6 +275,28 @@ class FillsRepo(AbstractFillRepository):
                     await self._task_projection.apply(conn, fill_id, record)
                 return fill_id, updated
 
+    async def buy_spending_since(
+        self, user_id: str, since_epoch: float
+    ) -> list[tuple[float, Decimal]]:
+        """Return time and cost of every BUY fill booked since ``since_epoch``."""
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                """
+                SELECT EXTRACT(EPOCH FROM created_at)::float8 AS booked_at, size_tokens, price
+                FROM fills
+                WHERE user_id = $1 AND UPPER(side) = 'BUY' AND created_at >= to_timestamp($2)
+                """,
+                user_id,
+                since_epoch,
+            )
+        return [
+            (
+                float(row["booked_at"]),
+                Decimal(str(row["size_tokens"] or "0")) * Decimal(str(row["price"] or "0")),
+            )
+            for row in rows
+        ]
+
     async def list_fills_for_user(self, user_id: str) -> list[dict]:
         async with self._pool.acquire() as conn:
             rows = await conn.fetch(

@@ -24,6 +24,7 @@ from pmcopy.orchestrators.pipeline.pipeline_sizing_and_caps import (
     _explicit_copier_exposure_cap,
     _fetch_balance_snapshot,
     _resolve_buy_risk_cap,
+    _resolve_exposure_cap,
     _resolve_position_pct_cap,
     copier_open_exposure_headroom,
 )
@@ -63,6 +64,44 @@ async def _prepare_buy_execution_request(
     log_trade_skip = _pipeline_facade_attr("log_trade_skip", _default_log_trade_skip)
     sizing_result = context.copy_notional(signal.usdc_size)
     target_notional = sizing_result.final_notional_usdc
+
+    async def skip(code: str, title: str, detail: str) -> None:
+        print_skip_reason(title, detail)
+        log_trade_skip(
+            logger,
+            side=signal.side,
+            condition_id=signal.condition_id,
+            asset=signal.token_id,
+            size=float(signal.size) if signal.size else None,
+            price=live_price,
+            usdc_value=float(signal.usdc_size),
+            skip_code=code,
+            reason=detail,
+            event_slug=signal.event_slug,
+            meta={"user_id": context.user_id, "leader_id": leader_id},
+        )
+        metrics.inc("trades_skipped_total", labels={**labels, "reason": code})
+        await context.orders_repo.mark_processed_trade(
+            trade_key=trade_key,
+            user_id=context.user_id,
+            leader_id=leader_id,
+            tx_hash=signal.tx_hash,
+            side=signal.side,
+            asset=signal.token_id,
+            condition_id=signal.condition_id,
+            status=f"skipped_{code}",
+        )
+        results.append(TradePipelineResult(trade_key, "skipped", code, None))
+
+    if sizing_result.below_minimum:
+        # Raising it to the minimum would spend more than the strategy asks for: a leader's many
+        # small orders would each cost a full minimum order.
+        await skip(
+            "below_buy_min_amount",
+            "Copy is smaller than buy_min_amount",
+            sizing_result.reasoning,
+        )
+        return None
     configured_buy_max = Decimal(
         str(getattr(context, "buy_max_amount", target_notional) or target_notional)
     )
@@ -161,6 +200,16 @@ async def _prepare_buy_execution_request(
         max_notional_for_decision,
         position_pct_cap.cap_notional_usdc,
     )
+
+    exposure_cap = await _resolve_exposure_cap(context, signal, snapshot)
+    if not exposure_cap.allow:
+        await skip(
+            exposure_cap.reason,
+            "Account limit reached",
+            f"{exposure_cap.policy_name}: {exposure_cap.reason}",
+        )
+        return None
+    max_notional_for_decision = min(max_notional_for_decision, exposure_cap.cap_notional_usdc)
 
     buy_risk_cap = None
     if _account_cap_policy_enabled(context):

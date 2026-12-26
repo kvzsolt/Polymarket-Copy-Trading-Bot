@@ -55,6 +55,8 @@ class AccountRiskSnapshot:
 
     free_cash_usdc: Decimal
     equity_usdc: Decimal | None
+    # Cash plus positions at their last seen bid; None while a position never had a price.
+    last_bid_equity_usdc: Decimal | None
     total_exposure_usdc: Decimal | None
     market_exposure_usdc: Decimal | None
     leader_exposure_usdc: Decimal | None
@@ -87,6 +89,7 @@ class AccountRiskSnapshotBuilder:
         if cash is None or cash < 0:
             raise ValueError("Account cash must be finite and non-negative")
         equity = cash
+        last_bid_equity: Decimal | None = cash
         total_cost = market_cost = leader_cost = Decimal(0)
         active_position_count = 0
         marks_known = total_known = market_known = leader_known = True
@@ -107,8 +110,11 @@ class AccountRiskSnapshotBuilder:
                 ).settlement_price
                 if settlement is None:
                     marks_known = False
+                    last_bid_equity = None
                 else:
                     equity += shares * settlement
+                    if last_bid_equity is not None:
+                        last_bid_equity += shares * settlement
                 continue
             active_position_count += 1
             mark = self._marks.midpoint(self._quotes, position.token_id)
@@ -116,6 +122,11 @@ class AccountRiskSnapshotBuilder:
                 marks_known = False
             else:
                 equity += shares * mark
+            last_bid = self._marks.last_bid(self._quotes, position.token_id)
+            if last_bid is None or last_bid_equity is None:
+                last_bid_equity = None
+            else:
+                last_bid_equity += shares * last_bid
             entry = PositionCostBasis.from_value(position.avg_entry_price).entry_price
             if entry is None:
                 total_known = False
@@ -133,6 +144,7 @@ class AccountRiskSnapshotBuilder:
         return AccountRiskSnapshot(
             free_cash_usdc=cash,
             equity_usdc=equity if marks_known else None,
+            last_bid_equity_usdc=last_bid_equity,
             total_exposure_usdc=total_cost if total_known else None,
             market_exposure_usdc=market_cost if market_known else None,
             leader_exposure_usdc=leader_cost if leader_known else None,

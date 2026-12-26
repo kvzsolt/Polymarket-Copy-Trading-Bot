@@ -586,7 +586,7 @@ adaptive_basis: trade_size                       # trade_size | performance
 adaptive_min_percent: 0.0
 adaptive_max_percent: 0.0                        # 0 disables interpolation and falls back to percentage
 adaptive_threshold_usdc: 500.0
-buy_min_amount: 5.0                              # Minimum final BUY notional (USDC)
+buy_min_amount: 5.0                              # Copies sized below this are skipped (USDC)
 buy_max_amount: 17.5                             # Maximum final BUY notional (USDC)
 position_threshold: 0                            # Open-position count that blocks new markets (0 disables)
 max_position_pct: 0.07                           # (0, 1] per-market room as fraction of follower balance
@@ -610,14 +610,14 @@ Controls account-level exposure caps, the continuous risk monitor loop (`enable_
 ```yaml
 # src/pmcopy/config/risk.yml
 enable_risk_mgmt: false                     # Master risk-monitor switch (overridden to true in environments/live/)
-kill_switch: false                          # Risk-layer stop
+kill_switch: false                          # true refuses every BUY; sells go on
 risk_mark_max_spread_bps: 2000              # Max mid-relative spread bps for usable risk mark (0 disables)
 risk_mark_max_abs_distance: 0.03            # Max absolute bid/ask gap for usable risk mark (0 disables)
-max_market_exposure_usdc: 35.0              # Per-market exposure cap (active with tiered policy)
+max_market_exposure_usdc: 35.0              # Per-market exposure cap
 max_category_exposure_usdc: 210.0           # Category cap placeholder
 max_leader_exposure_usdc: 140.0             # Per-leader exposure cap
 max_open_positions: 25                      # Open-position cap when tiered policy is off
-max_daily_drawdown_pct: 10.0                # Daily loss % BUY stop
+max_daily_drawdown_pct: 10.0                # Daily loss % BUY stop (a withdrawal counts as a loss)
 enable_balance_tiered_policy: false         # Master switch for headroom_for_buy balance-tiered caps
 balance_policy_reserve_pct: 0.40            # Cash reserve % held back from tradable headroom
 balance_policy_reserve_floor: 35.0          # Minimum absolute USDC cash reserve
@@ -630,7 +630,7 @@ balance_policy_max_adds_per_position: 1
 balance_policy_base_min_score: 0.22
 balance_policy_min_notional_usdc: 1.0e-05
 balance_policy_dynamic_threshold_raise: false
-day_start_equity_usdc: 0.0                  # 0 derives dynamically from runtime equity
+day_start_equity_usdc: 0.0                  # 0 uses the first equity seen on the UTC day
 risk_price_cache_max_size: 5000
 risk_exit_reject_cooldown_seconds: 60.0
 risk_pre_reconcile_timeout_seconds: 25.0

@@ -96,7 +96,9 @@ class ExecutionAdmissionEvaluator:
         global_cfg = getattr(config, "app", None)
         global_kill = bool(getattr(global_cfg, "kill_switch", False))
         exec_kill = bool(getattr(getattr(config, "execution", None), "kill_switch", False))
-        if global_kill or (exec_kill and not forced_sell_exit):
+        # The stop of the risk layer is for new positions only: sells go on.
+        risk_kill = bool(getattr(getattr(config, "risk", None), "kill_switch", False))
+        if global_kill or (exec_kill and not forced_sell_exit) or (risk_kill and side == "BUY"):
             return ExecutionResult(
                 accepted=False,
                 order_id=None,

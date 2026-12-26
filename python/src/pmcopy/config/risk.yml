@@ -19,7 +19,8 @@ risk_mark_max_abs_distance: 0.03
 # roster); category 210 = the 60 % exposure ceiling (documented no-op:
 # the pipeline passes category exposure 0).
 # Lower per-market exposure prevents outcome concentration; higher permits
-# repeated copies in one condition. Active only with the tiered policy switch.
+# repeated copies in one condition. Always active, like the other max_* limits
+# below; buys that are still on their way count too.
 max_market_exposure_usdc: 35.0
 # Category exposure ceiling. Higher permits thematic concentration; lower
 # diversifies. Currently the pipeline supplies category exposure as zero, so
@@ -32,16 +33,16 @@ max_leader_exposure_usdc: 140.0
 # books but spreads balance/risk monitoring across more positions; the tiered
 # branch separately uses balance_policy_max_open_positions=12.
 max_open_positions: 25
-# 10 % of day-start equity = a 35 pUSD daily-loss BUY stop when tiered headroom
-# is enabled. Lower halts BUYs sooner; higher accepts a larger losing day.
+# 10 % of day-start equity = a 35 pUSD daily-loss BUY stop. Positions count at
+# their last seen bid, the day starts at 00:00 UTC, and a withdrawal counts as a
+# loss. Lower halts BUYs sooner; higher accepts a larger losing day.
 max_daily_drawdown_pct: 10.0
-# Risk-engine BUY stop. true blocks new risk actions at the risk layer; false
-# permits evaluation. It is separate from execution/app kill switches.
+# true refuses every BUY; copied sells and protective exits go on. It is
+# separate from the execution/app kill switches.
 kill_switch: false
-# Master switch for headroom_for_buy — the only consumer of the
-# max_*_exposure_usdc / max_open_positions / max_daily_drawdown_pct /
-# balance_policy_* knobs. Adds no venue or DB IO to the BUY hot path
-# (it reuses the balance snapshot the pipeline already fetched).
+# Master switch for the balance_policy_* knobs below, which come on top of the
+# limits above. Adds no venue IO to the BUY hot path (it reuses the balance
+# snapshot the pipeline already fetched).
 enable_balance_tiered_policy: false
 # reserve = max(35, equity * 0.40) -> 140 held back at 350 pUSD, so
 # tradable cash starts at 210. A higher percentage preserves more liquidity;
@@ -77,8 +78,8 @@ balance_policy_min_notional_usdc: 1.0e-05
 # true raises thresholds dynamically with policy conditions; false keeps the
 # configured baseline predictable.
 balance_policy_dynamic_threshold_raise: false
-# Explicit day-start equity for drawdown math; 0 derives from runtime/current
-# equity. Fixed values are reproducible but become stale as bankroll changes.
+# Explicit day-start equity for drawdown math; 0 uses the first equity seen on
+# the UTC day, which is kept in the database. Fixed values are reproducible but become stale as bankroll changes.
 day_start_equity_usdc: 0.0
 # Maximum in-memory token-price entries. Higher improves cache hits at more RAM;
 # lower bounds memory but increases misses.
