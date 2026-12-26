@@ -50,7 +50,7 @@ def test_market_mode_uses_max_slippage_as_marketability_bound() -> None:
     assert sell.price_limit == Decimal("0.4750")
 
 
-def test_price_match_fixed_direction_is_literal_above_or_below() -> None:
+def test_price_match_fixed_direction_applies_to_buys_and_a_sell_goes_below() -> None:
     service = CopyTaskEntryPriceService()
     above = task(
         TaskPricePolicy(
@@ -72,6 +72,11 @@ def test_price_match_fixed_direction_is_literal_above_or_below() -> None:
     assert service.evaluate(
         task=above,
         follower_action="SELL",
+        source_price=Decimal("0.50"),
+    ).price_limit == Decimal("0.48")
+    assert service.evaluate(
+        task=above,
+        follower_action="BUY",
         source_price=Decimal("0.50"),
     ).price_limit == Decimal("0.52")
     assert service.evaluate(

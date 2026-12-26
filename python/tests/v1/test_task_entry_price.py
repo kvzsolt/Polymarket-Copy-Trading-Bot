@@ -87,6 +87,26 @@ def test_fixed_offset_below_decreases_buy_cap() -> None:
     assert decision.price_limit == Decimal("0.38")
 
 
+@pytest.mark.parametrize("direction", list(OffsetDirection))
+def test_a_sell_always_accepts_less_than_the_leader_got(direction: OffsetDirection) -> None:
+    """Above the leader's price a sell finds no buyer, so the exit would never fill."""
+
+    policy = EntryPolicy(
+        offset=TraderPriceOffsetPolicy(
+            enabled=True,
+            mode=OffsetMode.PERCENTAGE,
+            direction=direction,
+            value=Decimal("8"),
+        ),
+    )
+    decision = EntryAdmissionEngine(policy).evaluate(
+        side="SELL",
+        copied_trader_price=Decimal("0.50"),
+    )
+    assert decision.allowed is True
+    assert decision.price_limit == Decimal("0.46")
+
+
 def test_marketable_direction_makes_buy_above_and_sell_below() -> None:
     policy = EntryPolicy(
         offset=TraderPriceOffsetPolicy(

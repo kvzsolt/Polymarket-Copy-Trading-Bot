@@ -184,12 +184,12 @@ class EntryAdmissionEngine:
                 if offset.mode is OffsetMode.PERCENTAGE
                 else offset.value
             )
-            if offset.direction is OffsetDirection.ABOVE:
+            # The direction is about buys. A sell always accepts less than the leader got: above
+            # that price nobody buys, and the exit would never fill.
+            if side == "BUY" and offset.direction is not OffsetDirection.BELOW:
                 result = copied_price + delta
-            elif offset.direction is OffsetDirection.BELOW:
-                result = copied_price - delta
             else:
-                result = copied_price + delta if side == "BUY" else copied_price - delta
+                result = copied_price - delta
         if result <= _ZERO or result >= _ONE:
             raise ValueError("derived marketable limit must stay in (0, 1)")
         return result

@@ -562,10 +562,10 @@ impl CopyTaskEntryPriceService {
 
         let hundred = Decimal::from(100);
         let is_buy = action == "BUY";
-        // `above` lets a buy pay more than the leader. For a sell the same allowance points down,
-        // because a sell above the leader's price finds no buyer.
+        // The direction is about buys. A sell always accepts less than the leader got: above that
+        // price nobody buys, and the exit would never fill.
         let allowed_to = |offset: Decimal| {
-            if is_buy == (task.price.offset_direction == PriceOffsetDirection::Above) {
+            if is_buy && task.price.offset_direction == PriceOffsetDirection::Above {
                 ref_price + offset
             } else {
                 ref_price - offset
@@ -1915,38 +1915,43 @@ mod tests {
         }
     }
 
-    /// A sell must be allowed to go below the leader's price wherever a buy may go above it.
+    /// Above the leader's price a sell finds no buyer, so the exit would never fill.
     #[test]
-    fn the_price_allowance_of_a_sell_mirrors_the_one_of_a_buy() {
-        let limit = |mode, offset: Decimal, side: &str, price: Decimal| {
+    fn a_sell_always_accepts_less_than_the_leader_got() {
+        use PriceOffsetDirection::{Above, Below};
+        use PriceOffsetMode::{Fixed, Percentage};
+        let limit = |mode, direction, offset: Decimal, side: &str, price: Decimal| {
             let mut task = CopyTask::new_default("t", "T", "0xleader", "acct");
             task.price.enabled = true;
             task.price.offset_mode = mode;
-            task.price.offset_direction = PriceOffsetDirection::Above;
+            task.price.offset_direction = direction;
             task.price.offset = offset;
             task.price.max_slippage_percent = Decimal::ZERO;
             CopyTaskEntryPriceService
                 .evaluate(&task, side, price, None, false, Some(Decimal::new(1, 2)))
                 .limit_price
         };
-        let cents = |value| Some(Decimal::new(value, 2));
-        let half = Decimal::new(50, 2);
-        let four = Decimal::new(4, 2);
-        assert_eq!(limit(PriceOffsetMode::Fixed, four, "BUY", half), cents(54));
-        assert_eq!(limit(PriceOffsetMode::Fixed, four, "SELL", half), cents(46));
-        let eight = Decimal::from(8);
-        assert_eq!(
-            limit(PriceOffsetMode::Percentage, eight, "BUY", half),
-            cents(54)
-        );
-        assert_eq!(
-            limit(PriceOffsetMode::Percentage, eight, "SELL", half),
-            cents(46)
-        );
+        let cents = |value| Decimal::new(value, 2);
+        for (mode, offset) in [(Fixed, cents(4)), (Percentage, Decimal::from(8))] {
+            assert_eq!(
+                limit(mode, Above, offset, "BUY", cents(50)),
+                Some(cents(54))
+            );
+            assert_eq!(
+                limit(mode, Below, offset, "BUY", cents(50)),
+                Some(cents(46))
+            );
+            for direction in [Above, Below] {
+                assert_eq!(
+                    limit(mode, direction, offset, "SELL", cents(50)),
+                    Some(cents(46))
+                );
+            }
+        }
         // The leader leaves at 3 cents: the exit goes to the lowest price instead of nowhere.
         assert_eq!(
-            limit(PriceOffsetMode::Fixed, four, "SELL", Decimal::new(3, 2)),
-            cents(1)
+            limit(Fixed, Above, cents(4), "SELL", cents(3)),
+            Some(cents(1))
         );
     }
 

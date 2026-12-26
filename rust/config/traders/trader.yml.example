@@ -41,7 +41,7 @@ task:
     max_slippage_percent: 8
     # disabled | fixed (`offset` in USDC per share) | percentage. Anything but `disabled` replaces
     # the limit above by the offset, and a buy whose offset exceeds it is skipped.
-    # `above` means at a worse price than the leader, for buys and for sells.
+    # `above` or `below` the price of the leader, for buys. A sell always accepts less.
     offset_mode: disabled
     offset_direction: above
     offset: 0

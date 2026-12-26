@@ -299,7 +299,7 @@ task:
     min_price: 0.20                        # [0, 1] reject BUY signals below this leader fill price
     max_price: 0.90                        # [0, 1] reject BUY signals above this leader fill price
     offset_mode: percentage                # disabled | fixed | percentage (keep aligned with max_slippage_percent)
-    offset_direction: above                # above | below (direction of limit offset from leader price)
+    offset_direction: above                # above | below the leader price, for buys; a sell always accepts less
     offset: 8                              # % when percentage (<= 1.0 when fixed); avoid fixed < slippage on high prices
     max_slippage_percent: 8                # max execution slippage (%) for FAK order limit
 
@@ -902,13 +902,13 @@ To create a custom environment (e.g. `staging`), copy `src/pmcopy/config/environ
 ```bash
 PMCOPY_ENVIRONMENT=live pmcopy doctor --live
 PMCOPY_ENVIRONMENT=live pmcopy trading status
-PMCOPY_ENVIRONMENT=live pmcopy trading resume
+PMCOPY_ENVIRONMENT=live pmcopy trading resume --confirm LIVE --reason "go live"
 PMCOPY_ENVIRONMENT=live pmcopy run
 ```
 
 Need an emergency brake?
-- `pmcopy trading pause` — Immediately blocks new live venue submissions.
-- `pmcopy trading full-stop` — Durable emergency stop: blocks every live submission **and cancels all resting venue orders**. By design, `pmcopy trading resume` refuses to override a `full-stop`; clearing it requires an explicit operator confirmation (`pmcopy trading clear-full-stop`).
+- `pmcopy trading pause --reason "..."` — Blocks new live venue submissions. A running bot reads the switch every `reconcile_interval_seconds` (300 by default), so it can take up to five minutes. To stop at once, stop the process.
+- `pmcopy trading full-stop` — Durable emergency stop: blocks every live submission **and cancels all resting venue orders**. By design, `pmcopy trading resume` refuses to override a `full-stop`; clearing it requires an explicit operator confirmation (`pmcopy trading clear-full-stop --confirm LIVE --reason "..."`).
 
 ---
 
