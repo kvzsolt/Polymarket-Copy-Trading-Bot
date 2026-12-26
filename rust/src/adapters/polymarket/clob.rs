@@ -269,7 +269,7 @@ pub struct BalanceAllowanceSnapshot {
     pub allowances: HashMap<String, String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClobOrderRecord {
     pub order_id: String,
     pub status: String,
@@ -297,7 +297,7 @@ pub struct ClobMakerOrderLeg {
     pub fee_currency: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClobTradeFill {
     pub trade_id: String,
     pub order_id: Option<String>,

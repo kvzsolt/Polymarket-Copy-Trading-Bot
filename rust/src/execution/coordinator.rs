@@ -44,7 +44,7 @@ use crate::math::tick::{TickRounding, quantize_price_to_tick};
 use crate::math::units::{Bytes32, EvmAddress, MICRO_SCALE, OrderSide, TokenId};
 use crate::risk::{
     AccountAdmissionSnapshot, AccountCapPolicy, AccountLossPolicy, AccountRiskAdmission,
-    AccountRiskCaps, BookSpreadGate, LiquidationMarkPolicy, SubmissionPurpose,
+    AccountRiskCaps, BookSpreadGate, LiquidationMarkPolicy, NewBuyLossAuthority, SubmissionPurpose,
     TradingPermissionService,
 };
 use crate::signing::eip712::LocalEoaSigner;
@@ -600,6 +600,7 @@ impl ExecutionCoordinator {
             // MUST be committed before returning any downstream BUY rejection so a later BUY
             // after a drawdown cannot compare against a stale peak.
             let mut loss_allows_buy = Some(true);
+            let mut loss_stop_at_worst = false;
             let mut loss_state_persisted = false;
             if let (Some(loss_policy), Some(cid)) =
                 (&self.account_loss_policy, req.canonical_account_id)
@@ -609,7 +610,7 @@ impl ExecutionCoordinator {
                     .map(|ts| (req.now - ts).num_seconds())
                     .unwrap_or(0);
                 let owner_epoch = req.owner_lease.as_ref().map(|l| l.epoch).unwrap_or(1);
-                let (allowed, _next_state) = AccountLossStateRepo::evaluate_and_persist_in_tx(
+                let (allowed, loss_state) = AccountLossStateRepo::evaluate_and_persist_in_tx(
                     &mut tx,
                     cid,
                     loss_policy,
@@ -624,6 +625,15 @@ impl ExecutionCoordinator {
                 .await?;
                 loss_state_persisted = true;
                 loss_allows_buy = Some(allowed);
+                loss_stop_at_worst = !NewBuyLossAuthority::evaluate_and_transition(
+                    loss_policy,
+                    &loss_state,
+                    equity_est - exp_snap.cash_uncertain_usdc,
+                    exp_snap.net_contributions_usdc,
+                    exp_snap.daily_realized_loss_usdc,
+                    obs_age,
+                )
+                .0;
                 if !allowed {
                     tx.commit().await.map_err(|e| {
                         BotError::Storage(format!("commit account loss latch failed: {e}"))
@@ -644,68 +654,64 @@ impl ExecutionCoordinator {
                 .await?;
                 // A refused buy keeps it as well, or a loss would become the start of the day.
                 loss_state_persisted = true;
-                let loss_of_today = day_start
-                    .loss(equity_est, exp_snap.net_contributions_usdc)
-                    .max(exp_snap.daily_realized_loss_usdc);
-                let headroom_after = |loss: Decimal| {
-                    AccountRiskCaps.evaluate(
-                        equity_est,
-                        free_cash,
+                let actual_notional =
+                    Decimal::from(raw_amounts.maker_amount) / Decimal::from(MICRO_SCALE);
+                let max_fee = (reserved_usdc - actual_notional).max(Decimal::ZERO);
+                let refusal = |missing: Decimal| {
+                    let equity = equity_est - missing;
+                    let loss_of_today = day_start
+                        .loss(equity, exp_snap.net_contributions_usdc)
+                        .max(exp_snap.daily_realized_loss_usdc);
+                    let headroom = AccountRiskCaps.evaluate(
+                        equity,
+                        (free_cash - missing).max(Decimal::ZERO),
                         exp_snap.open_positions_count,
                         &self.account_cap_policy,
                         &admission.limits,
                         exp_snap.market_exposure_usdc,
                         exp_snap.category_exposure_usdc,
                         exp_snap.leader_exposure_usdc,
-                        loss,
+                        loss_of_today,
                         Some(day_start.equity_usdc),
-                    )
-                };
-                let actual_notional =
-                    Decimal::from(raw_amounts.maker_amount) / Decimal::from(MICRO_SCALE);
-                let headroom = headroom_after(loss_of_today);
-                let at_worst = headroom_after(loss_of_today + exp_snap.cash_uncertain_usdc);
-                if !headroom.allow {
-                    downstream_rejection =
-                        Some(BotError::Risk(format!("account_cap:{}", headroom.reason)));
-                } else if actual_notional <= headroom.cap_notional_usdc
-                    && actual_notional > at_worst.cap_notional_usdc
-                {
-                    // Orders are open, and a withdrawal could hide behind them. The copy waits
-                    // until the wallet was read without them.
-                    downstream_rejection = Some(BotError::Risk(CASH_UNCERTAIN.into()));
-                } else {
+                    );
+                    if !headroom.allow {
+                        return Some(format!("account_cap:{}", headroom.reason));
+                    }
                     if actual_notional > headroom.cap_notional_usdc {
-                        downstream_rejection = Some(BotError::Risk(format!(
+                        return Some(format!(
                             "account_cap_notional_exceeded:requested={actual_notional}:headroom={}",
                             headroom.cap_notional_usdc
-                        )));
-                    } else {
-                        let max_fee = (reserved_usdc - actual_notional).max(Decimal::ZERO);
-                        let adm_snap = AccountAdmissionSnapshot {
-                            observed_at: exp_snap.latest_cash_observed_at.unwrap_or(req.now),
-                            coverage_complete: exp_snap.exposure_coverage_complete
-                                && prepared.target_event_metadata_verified,
-                            cash_before_reservations: Some(base_cash),
-                            cash_change_since_observation: cash_delta,
-                            active_reserved_cash: exp_snap.active_reserved_cash_usdc,
-                            market_exposure_usdc: Some(exp_snap.market_exposure_usdc),
-                            event_exposure_usdc: Some(exp_snap.event_exposure_usdc),
-                            category_exposure_usdc: Some(exp_snap.category_exposure_usdc),
-                            owned_shares: Some(req.owned_shares),
-                            active_sell_reserved_shares: Decimal::ZERO,
-                            loss_authority_allows_buy: loss_allows_buy,
-                        };
-                        let decision =
-                            admission.admit_buy(&adm_snap, req.now, actual_notional, Some(max_fee));
-                        if !decision.allowed {
-                            downstream_rejection = Some(BotError::Risk(format!(
-                                "account_admission:{}",
-                                decision.reason_code
-                            )));
-                        }
+                        ));
                     }
-                }
+                    let adm_snap = AccountAdmissionSnapshot {
+                        observed_at: exp_snap.latest_cash_observed_at.unwrap_or(req.now),
+                        coverage_complete: exp_snap.exposure_coverage_complete
+                            && prepared.target_event_metadata_verified,
+                        cash_before_reservations: Some(base_cash - missing),
+                        cash_change_since_observation: cash_delta,
+                        active_reserved_cash: exp_snap.active_reserved_cash_usdc,
+                        market_exposure_usdc: Some(exp_snap.market_exposure_usdc),
+                        event_exposure_usdc: Some(exp_snap.event_exposure_usdc),
+                        category_exposure_usdc: Some(exp_snap.category_exposure_usdc),
+                        owned_shares: Some(req.owned_shares),
+                        active_sell_reserved_shares: Decimal::ZERO,
+                        loss_authority_allows_buy: loss_allows_buy,
+                    };
+                    let decision =
+                        admission.admit_buy(&adm_snap, req.now, actual_notional, Some(max_fee));
+                    (!decision.allowed)
+                        .then(|| format!("account_admission:{}", decision.reason_code))
+                };
+                // While orders are open, a withdrawal could hide behind them. If the money in
+                // question decides, the copy waits until the wallet was read without them.
+                let uncertain = exp_snap.cash_uncertain_usdc;
+                downstream_rejection = refusal(Decimal::ZERO)
+                    .or_else(|| {
+                        (uncertain > Decimal::ZERO
+                            && (loss_stop_at_worst || refusal(uncertain).is_some()))
+                        .then(|| CASH_UNCERTAIN.to_owned())
+                    })
+                    .map(BotError::Risk);
             }
             if let Some(rej) = downstream_rejection {
                 if loss_state_persisted {
@@ -1154,6 +1160,7 @@ impl ExecutionCoordinator {
             side: req.side,
             reason: req.reason,
             source_event_id: req.source_event_id.clone(),
+            task_id: req.task_id.clone(),
         };
         let intent_key = intent_key_obj.stable_key();
         let idempotency_key = intent_key_obj.submission_key();
@@ -1532,6 +1539,7 @@ impl ExecutionCoordinator {
                     "transactionsHashes": res.transaction_hashes,
                     "takingAmount": res.taking_amount.map(|d| d.to_string()),
                     "makingAmount": res.making_amount.map(|d| d.to_string()),
+                    SIMULATED: self.gateway.simulated_execution(&venue_order_id),
                 });
                 if let Some(ref pe) = req.protective_exit_link {
                     let _ = RiskLotsRepo::bind_pending_exit_order_id(
@@ -1600,7 +1608,11 @@ impl ExecutionCoordinator {
                             &dispatch_attempt_id,
                             Some(vid),
                             "submitted_unconfirmed",
-                            json!({"orderID": vid, "venue_status": res.status}),
+                            json!({
+                                "orderID": vid,
+                                "venue_status": res.status,
+                                SIMULATED: self.gateway.simulated_execution(vid),
+                            }),
                             None,
                         )
                         .await?;
@@ -1828,6 +1840,7 @@ impl VenueReconciler {
                  o.status,
                  o.matched_total,
                  o.request_json,
+                 NULLIF(o.response_json->'simulated', 'null'::jsonb) AS simulated,
                  EXTRACT(EPOCH FROM o.created_at)::bigint AS placed_at,
                  r.id AS res_id,
                  r.order_intent_key AS res_intent_key,
@@ -1965,6 +1978,12 @@ impl VenueReconciler {
             });
 
             if let Some(venue_oid) = venue_oid_opt.filter(|s| !s.is_empty()) {
+                if let Some(simulated) = r.get::<Option<Value>, _>("simulated") {
+                    match serde_json::from_value(simulated) {
+                        Ok(execution) => self.gateway.restore_simulated(execution),
+                        Err(error) => tracing::warn!(%error, "stored simulation not readable"),
+                    }
+                }
                 let probe = match self
                     .build_four_probe_evidence(
                         &venue_oid,
@@ -2521,6 +2540,9 @@ enum LostOrderFit {
     NoTime,
     Different,
 }
+
+/// Where the stored answer to an order keeps what paper mode simulated.
+const SIMULATED: &str = "simulated";
 
 /// Refusal of a buy that has to wait until the cash of the account is known.
 pub(crate) const CASH_UNCERTAIN: &str = "account_cash_uncertain";

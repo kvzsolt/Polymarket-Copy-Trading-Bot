@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use parking_lot::{Mutex, RwLock};
 use rust_decimal::Decimal;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::adapters::polymarket::clob::{
@@ -53,6 +54,14 @@ pub trait ClobGateway: Send + Sync {
         order_id: &'a str,
         now_unix_secs: i64,
     ) -> BoxFuture<'a, Result<Option<ClobOrderRecord>, BotError>>;
+
+    /// What paper mode simulated for an order, to be stored with it. `None` for a real exchange.
+    fn simulated_execution(&self, _order_id: &str) -> Option<SimulatedExecution> {
+        None
+    }
+
+    /// Bring back a stored simulation that a restart removed from memory.
+    fn restore_simulated(&self, _execution: SimulatedExecution) {}
 
     fn list_open_orders<'a>(
         &'a self,
@@ -322,6 +331,13 @@ impl ClobGateway for DirectClobGateway {
                 .await
         })
     }
+}
+
+/// An order of paper mode and what it traded.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SimulatedExecution {
+    pub order: ClobOrderRecord,
+    pub fill: Option<ClobTradeFill>,
 }
 
 /// Deterministic orderbook-walking paper simulator.
@@ -892,6 +908,27 @@ impl ClobGateway for PaperExecutionGateway {
     ) -> BoxFuture<'a, Result<Option<ClobOrderRecord>, BotError>> {
         let ord = self.orders.lock().get(order_id).cloned();
         Box::pin(async move { Ok(ord) })
+    }
+
+    fn simulated_execution(&self, order_id: &str) -> Option<SimulatedExecution> {
+        let order = self.orders.lock().get(order_id).cloned()?;
+        let fills = self.fills.lock();
+        let fill = fills
+            .iter()
+            .find(|fill| fill.order_id.as_deref() == Some(order_id));
+        Some(SimulatedExecution {
+            order,
+            fill: fill.cloned(),
+        })
+    }
+
+    fn restore_simulated(&self, execution: SimulatedExecution) {
+        let mut orders = self.orders.lock();
+        if orders.contains_key(&execution.order.order_id) {
+            return;
+        }
+        orders.insert(execution.order.order_id.clone(), execution.order);
+        self.fills.lock().extend(execution.fill);
     }
 
     fn list_open_orders<'a>(

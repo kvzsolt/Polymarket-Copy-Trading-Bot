@@ -112,6 +112,8 @@ struct Chain {
     pruned: bool,
     /// Number of the latest block; without one the node does not answer.
     head: Option<u64>,
+    /// How many seconds ago every block was made; without it the node does not say.
+    block_age: Option<u64>,
     /// Every `OrderFilled` log of the leader in the block of the mined fills.
     logs: fn() -> Vec<Value>,
 }
@@ -125,6 +127,7 @@ impl Chain {
             stateless: false,
             pruned: false,
             head: None,
+            block_age: Some(0),
             logs: || vec![log_of(&sell("fill_mined"))],
         }
     }
@@ -147,7 +150,11 @@ impl Chain {
         }
         let result = match request["method"].as_str() {
             Some("eth_blockNumber") => json!(latest),
-            Some("eth_getBlockByNumber") => json!({"number": "0x100", "hash": proof_block()}),
+            Some("eth_getBlockByNumber") => json!({
+                "number": "0x100",
+                "hash": proof_block(),
+                "timestamp": self.block_age.map(|age| format!("0x{:x}", now() - age)),
+            }),
             // Like the public node, which refuses this query by block hash.
             Some("eth_getLogs") if request["params"][0]["fromBlock"].is_string() => {
                 json!((self.logs)())
@@ -699,6 +706,41 @@ async fn a_long_absence_is_skipped_and_the_next_trade_is_seen() {
     let detection = supervisor(with_chain(chain.serve().await), &dir);
     let seen = run_for(detection, 1, Duration::from_secs(8)).await;
     assert_eq!(seen.len(), 1);
+}
+
+/// Not every node writes the time into its logs. A trade that is caught up after an outage must
+/// not look new, or the age limit for buys would let it through.
+#[tokio::test]
+async fn a_caught_up_trade_has_the_time_of_its_block() {
+    for (block_age, expected) in [(Some(7_200), Some(7_200)), (None, None)] {
+        let dir = TempDir::new().expect("dir");
+        let journal = SqliteDetectionState::open(&dir.path().join("detection.sqlite3"), 4096);
+        journal
+            .expect("journal")
+            .advance_checkpoint("polygon_logs_v2", mined_block() - 10, "", 0)
+            .expect("last seen block");
+        let chain = Chain {
+            head: Some(mined_block()),
+            block_age,
+            logs: || {
+                let mut log = log_of(&sell("fill_mined"));
+                log.as_object_mut().expect("log").remove("blockTimestamp");
+                vec![log]
+            },
+            ..Chain::holding(4_000)
+        };
+        let detection = supervisor(with_chain(chain.serve().await), &dir);
+        let seen = run_for(detection, 1, Duration::from_secs(2)).await;
+        let age = seen
+            .first()
+            .map(|trade| now() - trade.event_ts.expect("time") / 60 * 60);
+        // Within a minute. Without an answer the trade is kept for the next try.
+        assert_eq!(age.map(|age| age / 120), expected.map(|age| age / 120));
+    }
+}
+
+fn now() -> u64 {
+    u64::try_from(chrono::Utc::now().timestamp()).expect("after 1970")
 }
 
 /// A stream that stops answering is replaced, and trades it never reported come from the logs.

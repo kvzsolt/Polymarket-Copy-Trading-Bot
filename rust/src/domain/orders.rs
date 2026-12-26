@@ -142,7 +142,7 @@ impl IntentReason {
     }
 }
 
-/// 7-part stable idempotency key for reservations (`OrderIntentKey.stable_key()`).
+/// 8-part stable idempotency key for reservations (`OrderIntentKey.stable_key()`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct OrderIntentKey {
     pub user_id: String,
@@ -152,20 +152,24 @@ pub struct OrderIntentKey {
     pub side: OrderSide,
     pub reason: IntentReason,
     pub source_event_id: String,
+    /// Two traders of the user may follow the same leader. Each of them copies the trade.
+    pub task_id: String,
 }
 
 impl OrderIntentKey {
-    /// Canonical 7-part key: `user_id|leader_wallet|condition_id|token_id|side|reason|source_event_id`.
+    /// Canonical 8-part key:
+    /// `user_id|leader_wallet|condition_id|token_id|side|reason|source_event_id|task_id`.
     pub fn stable_key(&self) -> String {
         format!(
-            "{}|{}|{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}|{}|{}",
             self.user_id,
             self.leader_wallet,
             self.condition_id,
             self.token_id,
             self.side.as_wire_str(),
             self.reason.as_str(),
-            self.source_event_id
+            self.source_event_id,
+            self.task_id
         )
     }
 

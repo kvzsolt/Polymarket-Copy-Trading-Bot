@@ -2609,29 +2609,84 @@ async fn losses_of_open_positions_count_for_the_daily_limit() {
 /// until this is known, and is neither made nor lost.
 #[tokio::test]
 async fn a_buy_waits_while_open_orders_could_hide_a_withdrawal() {
-    let bot = Bot::start("live", |trader| trader).await;
-    bot.leader(OrderSide::Buy, MARKET, "a1").await;
-    bot.wait_for(SHARES, "10.00", "copied").await;
-    sqlx::query(
-        "INSERT INTO order_reservations (id, user_id, order_intent_key, condition_id, token_id,
+    for ends_with in ["the sell", "a profit"] {
+        let bot = Bot::start("live", |trader| trader).await;
+        bot.leader(OrderSide::Buy, MARKET, "a1").await;
+        bot.wait_for(SHARES, "10.00", "copied").await;
+        sqlx::query(
+            "INSERT INTO order_reservations (id, user_id, order_intent_key, condition_id, token_id,
              side, reason, reserved_size, status, created_at, updated_at, expires_at)
-         VALUES ('sell', $1, 'sell', '0xc', '9', 'SELL', 'test', '25', 'active', 0, 0, 9999999999)",
-    )
-    .bind(&bot.wallet)
-    .execute(&bot.pool)
-    .await
-    .expect("open sell");
-    bot.read_cash(200).await;
-    bot.leader(OrderSide::Buy, OTHER_MARKET, "a2").await;
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    let orders = "SELECT COUNT(*)::text FROM orders";
-    assert_eq!(bot.value(orders).await, "1", "waits");
-    sqlx::query("UPDATE order_reservations SET status = 'released' WHERE id = 'sell'")
+         VALUES ('sell', $1, 'sell', '0xc', '98765432109876540008', 'SELL', 'test', '25', 'active', 0, 0, 9999999999)",
+        )
+        .bind(&bot.wallet)
         .execute(&bot.pool)
         .await
-        .expect("it sold nothing");
-    bot.read_cash(200).await;
-    bot.wait_for(SHARES, "20.00", "made up for").await;
+        .expect("open sell");
+        bot.read_cash(200).await;
+        bot.leader(OrderSide::Buy, OTHER_MARKET, "a2").await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let orders = "SELECT COUNT(*)::text FROM orders";
+        assert_eq!(bot.value(orders).await, "1", "waits");
+        let change = match ends_with {
+            "the sell" => "UPDATE order_reservations SET status = 'released' WHERE id = 'sell'",
+            // After a gain today, 25 dollars less are no loss at all.
+            _ => "UPDATE account_day_start_equity SET equity = 150",
+        };
+        sqlx::query(change).execute(&bot.pool).await.expect(change);
+        bot.read_cash(200).await;
+        bot.wait_for(SHARES, "20.00", ends_with).await;
+        bot.engine.shutdown().await.expect("shutdown");
+    }
+}
+
+/// Two traders of the user follow the same leader, as after renaming a trader file. Both copy.
+#[tokio::test]
+async fn every_trader_makes_its_own_copy_of_a_trade() {
+    let bot = Bot::start("live", |trader| trader).await;
+    let mut second = CopyTaskRepo::get_task(&bot.pool, "whale")
+        .await
+        .expect("read")
+        .expect("task");
+    second.task_id = "whale-renamed".to_owned();
+    CopyTaskRepo::create_task(&bot.pool, &second)
+        .await
+        .expect("second trader");
+    bot.leader(OrderSide::Buy, MARKET, "a1").await;
+    bot.wait_for(SHARES, "20.00", "copied twice").await;
+    let owners = "SELECT string_agg(task_id, ',' ORDER BY task_id) FROM copy_task_risk_lots";
+    assert_eq!(bot.value(owners).await, "whale,whale-renamed");
+    bot.engine.shutdown().await.expect("shutdown");
+}
+
+/// The bot stops after a simulated order and before it is booked. The simulation only lives in
+/// the bot, so the next start has to bring it back.
+#[tokio::test]
+async fn a_simulated_order_survives_a_restart() {
+    let mut bot = Bot::start("paper", |trader| trader).await;
+    bot.leader(OrderSide::Buy, MARKET, "a1").await;
+    bot.wait_for(SHARES, "10.00", "copied").await;
+    bot.wait_for(
+        "SELECT COUNT(*)::text FROM order_reservations WHERE status = 'active'",
+        "0",
+        "booked",
+    )
+    .await;
+    bot.engine.shutdown().await.expect("shutdown");
+    // Back to the moment before the booking, more than two minutes ago.
+    for change in [
+        "DELETE FROM copy_task_risk_lots",
+        "DELETE FROM positions",
+        "DELETE FROM fills",
+        "UPDATE orders SET status = 'submitted_unconfirmed', matched_total = '0',
+                created_at = created_at - interval '5 minutes'",
+        "UPDATE order_reservations SET status = 'active'",
+    ] {
+        sqlx::query(change).execute(&bot.pool).await.expect(change);
+    }
+    bot.engine = Bot::run(&bot.config, &bot.pool).await;
+    bot.wait_for(OPEN_LOTS, "10.00", "booked after the restart")
+        .await;
+    assert_eq!(bot.value(SHARES).await, "10.00");
     bot.engine.shutdown().await.expect("shutdown");
 }
 

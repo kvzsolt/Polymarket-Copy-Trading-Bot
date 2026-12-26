@@ -967,16 +967,24 @@ impl OnchainDetectionSupervisor {
         let observed_at = Utc::now();
         let now_ms = observed_at.timestamp_millis();
         self.last_event_ms.store(now_ms, Ordering::Release);
-        let event_ts = decoded
-            .block_timestamp
-            .unwrap_or_else(|| u64::try_from(observed_at.timestamp().max(0)).unwrap_or(0));
+        let action_id = format!("{}:{}", decoded.tx_hash, decoded.log_index);
+        let event_ts = match (decoded.block_timestamp, decoded.block_number) {
+            (Some(at), _) => at,
+            // A trade that is caught up may be hours old, and not every node says so in its logs.
+            // Reading them again repeats recent trades, whose time does not matter any more.
+            (None, Some(block))
+                if is_recovery && !self.sqlite_state.lock().is_journaled(&action_id)? =>
+            {
+                self.rpc_block_time(block).await?
+            }
+            _ => u64::try_from(observed_at.timestamp().max(0)).unwrap_or(0),
+        };
         let Some(mut signal) = build_signal_from_log(&decoded, watched_wallets, Some(event_ts), "")
         else {
             return Ok(None);
         };
         signal.observed_at = Some(observed_at);
 
-        let action_id = format!("{}:{}", decoded.tx_hash, decoded.log_index);
         let fp = compute_decoded_log_fingerprint(&decoded);
         let bn = decoded.block_number.unwrap_or(0);
 
@@ -1577,6 +1585,20 @@ impl OnchainDetectionSupervisor {
             .map_err(|_| BotError::Transport("eth_blockNumber_invalid_hex".into()))
     }
 
+    /// When a block was made, in seconds. An error keeps the trades of the block for the next try.
+    async fn rpc_block_time(&self, block: u64) -> BotResult<u64> {
+        let missing = || BotError::Transport("block_time_unavailable".into());
+        let url = self.config.rpc_http_url.as_deref().ok_or_else(missing)?;
+        let body = json!({"jsonrpc": "2.0", "id": 1, "method": "eth_getBlockByNumber",
+                          "params": [format!("0x{block:x}"), false]});
+        let answer = self.post_json_rpc(url, &body).await?;
+        answer
+            .pointer("/result/timestamp")
+            .and_then(Value::as_str)
+            .and_then(|raw| u64::from_str_radix(raw.strip_prefix("0x")?, 16).ok())
+            .ok_or_else(missing)
+    }
+
     async fn rpc_settlement_nonce(&self, url: &str, tx_hash: &str) -> BotResult<SettlementNonce> {
         let body = json!({"jsonrpc": "2.0", "id": 1, "method": "eth_getTransactionByHash",
                           "params": [tx_hash]});
@@ -1819,6 +1841,9 @@ mod tests {
                         let method = req["method"].as_str().unwrap_or("");
                         let resp = match method {
                             "eth_blockNumber" => json!({"jsonrpc":"2.0","id":1,"result":"0x100"}),
+                            "eth_getBlockByNumber" => {
+                                json!({"jsonrpc":"2.0","id":1,"result":{"timestamp":"0x6933d000"}})
+                            }
                             "eth_getLogs" => {
                                 // Return log only on maker topic filter (topics[2] non-null)
                                 let is_maker_sub = !req["params"][0]["topics"][2].is_null();
