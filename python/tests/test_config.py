@@ -447,7 +447,7 @@ def test_secrets_reject_legacy_postgres_password_with_migration_hint(
     message = str(excinfo.value)
     assert "POSTGRES_PASSWORD" in message
     assert "db.env" in message
-    assert "docs/docker.md" in message
+    assert "README.md" in message
     assert "legacy-db-secret" not in message
 
 
@@ -551,7 +551,24 @@ def _onchain_overrides(mode: str, **onchain: object) -> dict:
     base_onchain = dict(overrides["detection"]["onchain"])
     base_onchain.update(onchain)
     overrides["detection"] = {"mode": mode, "onchain": base_onchain}
+    if mode == "on_chain_pending":
+        overrides["copy_trading"] = {"copy_tasks": {"enabled": True}}
     return overrides
+
+
+def test_pending_detection_without_copy_tasks_is_refused() -> None:
+    """The account pipeline refuses every buy without a block time, so it would copy nothing."""
+    overrides = _onchain_overrides("on_chain_pending", alchemy_wss_url=ALCHEMY_WSS)
+    overrides["copy_trading"] = {"copy_tasks": {"enabled": False}}
+    with pytest.raises(EnvValidationError, match="on_chain_pending needs copy_trading.copy_tasks"):
+        load_config(overrides)
+
+
+@pytest.mark.parametrize("mode", ["exact_mirror", "balance_weighted", "portfolio_weighted"])
+def test_a_sizing_mode_that_needs_copy_tasks_is_refused_without_them(mode: str) -> None:
+    """It used to be sized as proportional without a word."""
+    with pytest.raises(EnvValidationError, match=f"sizing.mode={mode} needs"):
+        load_config(_overrides() | {"sizing": {"mode": mode}})
 
 
 def test_checked_in_yaml_keeps_detection_mode_on_chain_logs_only() -> None:
@@ -580,6 +597,7 @@ def test_legacy_pending_flag_in_higher_layer_derives_on_chain_pending_when_mode_
         app_config_mod, "_DETECTION_MODE_WARNINGS", app_config_mod.DetectionModeWarningEmitter()
     )
     overrides = _overrides()
+    overrides["copy_trading"] = {"copy_tasks": {"enabled": True}}
     overrides["detection"] = {
         "onchain": {
             "enable_onchain_pending_detection": True,
@@ -616,6 +634,7 @@ def test_detection_mode_deprecation_warning_is_emitted_once_per_process(
         app_config_mod, "_DETECTION_MODE_WARNINGS", app_config_mod.DetectionModeWarningEmitter()
     )
     overrides = _overrides()
+    overrides["copy_trading"] = {"copy_tasks": {"enabled": True}}
     overrides["detection"] = {
         "onchain": {
             "enable_onchain_pending_detection": True,
@@ -637,7 +656,7 @@ def test_detection_mode_env_override_selects_on_chain_pending(
 
     monkeypatch.setenv("PMCOPY__DETECTION__MODE", "on_chain_pending")
     monkeypatch.setenv("PMCOPY__ALCHEMY_WSS_URL", ALCHEMY_WSS)
-    config = load_config(_overrides())
+    config = load_config(_overrides() | {"copy_trading": {"copy_tasks": {"enabled": True}}})
     assert config.detection.detection_mode is DetectionMode.ON_CHAIN_PENDING
 
 

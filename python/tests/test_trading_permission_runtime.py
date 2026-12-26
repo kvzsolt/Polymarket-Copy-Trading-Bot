@@ -6,7 +6,10 @@ from collections.abc import Awaitable
 
 import pytest
 
-from pmcopy.orchestrators.lifecycle.trading_permission_runtime import TradingPermissionRuntime
+from pmcopy.orchestrators.lifecycle.trading_permission_runtime import (
+    TRADING_CONTROL_REFRESH_SECONDS,
+    TradingPermissionRuntime,
+)
 from pmcopy.services.trading.trading_permission import TradingPausedError
 
 
@@ -92,3 +95,24 @@ async def test_periodic_refresh_runs_off_the_order_path() -> None:
 
     assert permission.calls == 1
     assert sleeper.delays == [10.0]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_refresh_does_not_end_the_loop() -> None:
+    """The control is read every two seconds, so one lost connection must not stop the bot."""
+
+    class ThreeRounds:
+        rounds = 0
+
+        async def sleep(self, _delay: float) -> None:
+            self.rounds += 1
+            if self.rounds == 3:
+                raise RuntimeError("stop-test-loop")
+
+    permission = FakePermission(error=TradingPausedError("unavailable"))
+    runtime = TradingPermissionRuntime(permissions={"user": permission}, sleeper=ThreeRounds())
+
+    with pytest.raises(RuntimeError, match="stop-test-loop"):
+        await runtime.run(interval_seconds=TRADING_CONTROL_REFRESH_SECONDS)
+
+    assert permission.calls == 3

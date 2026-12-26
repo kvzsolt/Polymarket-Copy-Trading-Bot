@@ -10,7 +10,7 @@ from __future__ import annotations
 from pmcopy.storage.postgres.risk_lot_repository import RiskLotCodec
 
 import asyncio
-from collections.abc import Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any, Protocol, cast
@@ -38,6 +38,7 @@ from pmcopy.domain.detection import (
 )
 from pmcopy.services.copy_tasks.domain import CopyTask
 from pmcopy.services.copy_tasks.lots import RiskLotService
+from pmcopy.services.copy_tasks.market_facts import MarketFactsReader, needs_market_facts
 from pmcopy.services.copy_tasks.event_routing import (
     CopyTaskSourceEvent,
     FollowerTaskSnapshot,
@@ -455,6 +456,8 @@ class CopyTaskRuntimeIngress:
         workers: CopyTaskWorkerPort,
         normalizer: LeaderEventNormalizer,
         buy_scope_guard: LeaderSellBuyScopeGuard | None = None,
+        active_tasks: Callable[[], Awaitable[Iterable[CopyTask]]] | None = None,
+        market_facts: MarketFactsReader | None = None,
     ) -> None:
         """Bind workers, normalization, and the shared BUY-safety guard.
 
@@ -462,8 +465,12 @@ class CopyTaskRuntimeIngress:
             workers: Bounded per-leader worker authority.
             normalizer: Detection-source event normalizer.
             buy_scope_guard: Durable emergency SELL scope guard.
+            active_tasks: Reads the tasks whose filters may need market facts.
+            market_facts: Looks up what a trade log does not say about its market.
         """
 
+        self._active_tasks = active_tasks
+        self._market_facts = market_facts
         self._workers = workers
         self._normalizer = normalizer
         self._buy_scope_guard = buy_scope_guard
@@ -508,14 +515,40 @@ class CopyTaskRuntimeIngress:
             if signal.provisional
             else DetectionMode.ON_CHAIN_LOGS_ONLY
         )
-        event = self._normalizer.normalize_raw(
-            signal.leader_wallet,
-            signal.as_raw_signal_dict(),
-            mode=mode,
-        )
+        raw = signal.as_raw_signal_dict()
+        facts = await self._facts_for(signal.leader_wallet, raw)
+        if facts is None:
+            if str(raw.get("side")) == "BUY":
+                logger.warning(
+                    "copy_task_market_facts_unavailable | tx=%s - a filter needs them, so this "
+                    "buy is not copied",
+                    raw.get("tx_hash"),
+                )
+                return
+            facts = {}
+        event = self._normalizer.normalize_raw(signal.leader_wallet, raw | facts, mode=mode)
         if await self._buy_is_paused(event):
             return
         await self._workers.submit_batch(signal.leader_wallet, (event,))
+
+    async def _facts_for(
+        self, leader: str, raw: Mapping[str, object]
+    ) -> dict[str, object] | None:
+        """Look the market up when a task of this leader filters by it; None if that fails."""
+
+        if self._active_tasks is None or self._market_facts is None:
+            return {}
+        if not any(
+            needs_market_facts(task)
+            for task in await self._active_tasks()
+            if task.leader_wallet.lower() == leader.lower()
+        ):
+            return {}
+        try:
+            return await self._market_facts.read(str(raw["condition_id"]), str(raw["token_id"]))
+        except Exception as exc:
+            logger.warning("market_facts_lookup_failed | error=%r", exc)
+            return None
 
     async def _buy_is_paused(self, event: CopyTaskSourceEvent) -> bool:
         if event.trade.side is not TradeSide.BUY or self._buy_scope_guard is None:

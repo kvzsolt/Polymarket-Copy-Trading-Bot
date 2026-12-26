@@ -8,6 +8,8 @@ from decimal import Decimal
 
 import asyncpg
 
+from pmcopy.storage.postgres.orders_records import _OPEN_ORDER_STATUSES
+
 
 class PaperAccountRepo:
     """Read the cash movements of one account and book the end of a market."""
@@ -32,6 +34,30 @@ class PaperAccountRepo:
                 self._user_id,
             )
         return Decimal(str(flow))
+
+    async def forget_open_orders(self) -> None:
+        """Close the orders of the last run that were not booked; they existed in its memory."""
+
+        async with self._pool.acquire() as conn, conn.transaction():
+            await conn.execute(
+                """
+                UPDATE orders o SET status = 'cancelled', updated_at = now()
+                WHERE user_id = $1 AND status = ANY($2::text[])
+                  AND NOT EXISTS (
+                      SELECT 1 FROM fills f WHERE f.user_id = o.user_id AND f.order_id = o.order_id
+                  )
+                """,
+                self._user_id,
+                list(_OPEN_ORDER_STATUSES),
+            )
+            await conn.execute(
+                """
+                UPDATE order_reservations
+                SET status = 'released', updated_at = EXTRACT(EPOCH FROM now())::bigint
+                WHERE user_id = $1 AND status = 'active'
+                """,
+                self._user_id,
+            )
 
     async def settle(self, condition_id: str, token_id: str, payout: Decimal) -> bool:
         """Turn a held outcome into cash at ``payout`` per share and close its lots."""

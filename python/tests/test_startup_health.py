@@ -121,7 +121,7 @@ async def test_startup_retains_stale_rows_for_canonical_synchronization():
 
 @pytest.mark.asyncio
 async def test_normalize_startup_order_statuses_preserves_order_id_rows():
-    # P0-5: a pending row with no order_id is normalized + purged, but a delayed
+    # P0-5: a lock that was never sent is normalized + purged, but a delayed
     # row carrying a venue order_id is PRESERVED for startup reconciliation —
     # deleting it would lose a venue-accepted order as an untracked off-bot fill.
     async with _pg_pool() as pool:
@@ -132,7 +132,7 @@ async def test_normalize_startup_order_statuses_preserves_order_id_rows():
                 user_id="u1",
                 leader_id="leader-1",
                 order_id=None,
-                status="pending",
+                status="pending_lock",
                 request_payload={"foo": "bar"},
                 response_payload=None,
             )
@@ -154,7 +154,7 @@ async def test_normalize_startup_order_statuses_preserves_order_id_rows():
         assert cleanup.normalized_pending == 1
         assert cleanup.normalized_delayed == 0  # delayed carries an order_id -> preserved
         assert cleanup.normalized_retry_pending == 0
-        assert cleanup.purged_failed == 1  # only the normalized (no-order_id) pending row
+        assert cleanup.purged_failed == 1  # only the lock that was never sent
         async with pool.acquire() as conn:
             rows = await conn.fetch(
                 "SELECT status, COUNT(*) AS count FROM orders WHERE user_id = $1 GROUP BY status",
@@ -328,7 +328,7 @@ async def test_perform_startup_health_check_warns_after_self_healing(monkeypatch
                 user_id="u1",
                 leader_id="leader-1",
                 order_id=None,
-                status="pending",
+                status="pending_lock",
                 request_payload={"foo": "bar"},
                 response_payload=None,
             )

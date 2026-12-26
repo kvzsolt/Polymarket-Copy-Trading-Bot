@@ -321,7 +321,7 @@ class ExecutionConfig:
     # and double-spend protection falls back to the idempotency submission
     # lock + position coordinator. Defaults False on this hardening branch
     # because the reservation blocker was over-firing on legitimate same-scope
-    # copies; flip to True once that is retuned. See docs/02-configuration.md.
+    # copies; flip to True once that is retuned.
     reservations_enabled: bool = False
     book_spread_mode: str = "absolute_bps"
     max_book_spread_bps: int = 2500

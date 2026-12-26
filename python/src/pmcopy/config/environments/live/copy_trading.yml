@@ -2,9 +2,9 @@
 # Purpose: keep live copies on the account-level pipeline while preserving the
 # trader-file roster as the single source of leader identity.
 # Options: copy_tasks.enabled is true | false.
-# Trade-offs: false is compatible with on-chain/polling cross-source dedup and is
-# simpler; true enables per-task workers/budgets/locks but currently requires
-# detection.mode=polling.
+# Trade-offs: false is simpler, but then the task: block of the trader files
+# (sizing, price limits, filters, budgets) has no effect: sizing.yml and
+# risk.yml decide. true uses that block, with per-task workers, budgets and locks.
 # Live profile for the global copy-trading engine.
 #
 # Followed leaders are NOT listed here. The live roster is the same single

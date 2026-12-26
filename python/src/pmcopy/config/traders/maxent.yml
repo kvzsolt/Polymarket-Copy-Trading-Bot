@@ -10,15 +10,14 @@
 #   copy_trading/execution values; omission inherits the global setting.
 # - monitoring_mode is normal | priority; notifications_muted is true | false.
 # - sizing_mode and sizing.mode must agree: fixed | exact_mirror | proportional |
-#   balance_weighted | portfolio_weighted | adaptive | tiered.
+#   balance_weighted | adaptive | tiered.
 # - trigger limits source notional; 0 disables each min/max bound.
 # - spend caps lifetime/daily/per-market USDC; 0 disables a cap. one_entry flags
 #   restrict duplicates per task, globally, or sports type.
 # - price band is [0,1]; offset_mode is disabled | fixed | percentage;
 #   offset_direction is above | below; max_slippage_percent is non-negative.
 # - reaction selects BUY/SELL behavior; copy_side is both | yes_only | no_only.
-#   buy_on_sells/counter_trade invert intent and are high-risk; merge/split/
-#   conversion switches opt into those source activity types.
+#   buy_on_sells inverts intent and is high-risk.
 # - market_filter lists are allow/deny selectors; numeric liquidity/volume/close
 #   limits use 0 to disable; allow_expired_unresolved is true | false.
 # - schedule false means always open; true uses an IANA timezone and HH:MM
@@ -74,11 +73,7 @@ task:
     follow_buys: true
     copy_sells: true
     buy_on_sells: false
-    counter_trade: false
     copy_side: both
-    copy_merges: false
-    copy_splits: false
-    copy_conversions: false
 
   market_filter:
     enabled: true

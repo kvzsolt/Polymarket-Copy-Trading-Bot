@@ -27,7 +27,7 @@ There is also a [Rust version](../rust/README.md): one binary, less memory, fewe
 **Every previously reported execution-blocking bug has been diagnosed, fixed, and regression-tested.** If you ever watched the bot log `detection_signal | source=on_chain_logs_only` and sit silently without submitting orders, those root causes are gone for good:
 
 1. **Zero-Latency On-Chain Block Timestamps (`signal_age_unknown` fixed)** — `AlchemyDetectionRuntime` extracts the immutable chain `blockTimestamp` directly from Alchemy `OrderFilled` logs (**0 ms fast path**), falling back to a singleflight-coalesced, LRU-cached `RpcBlockTimestampReader` (`eth_getBlockByHash`) executed concurrently with `condition_id` lookup.
-2. **Fail-Closed Leader Balance via Direct Polygon RPC (`leader_pusd_balance_required` fixed)** — `require_leader_balance: true` remains enforced. On each leader `BUY` fill, the leader's Polygon funder wallet is extracted directly from the `OrderFilled` log (`maker` / `token_holder_wallet`) and queried over a persistent async HTTP/2 pool (`ProviderBalanceReader` + bounded LRU/TTL/singleflight `CachedCollateralBalanceReader`) **only when the task uses portfolio/balance-based sizing** (`proportional`/`adaptive`/`tiered` with `proportional_balance_cap_enabled: true`, `balance_weighted`, or `portfolio_weighted`). For confirmed mined BUYs, pre-trade collateral is reconstructed as `rpc_balance + trade_notional`. Non-portfolio modes (`fixed`, `exact_mirror`, or uncapped modes) incur **zero** leader-balance RPC overhead.
+2. **Fail-Closed Leader Balance via Direct Polygon RPC (`leader_pusd_balance_required` fixed)** — `require_leader_balance: true` remains enforced. On each leader `BUY` fill, the leader's Polygon funder wallet is extracted directly from the `OrderFilled` log (`maker` / `token_holder_wallet`) and queried over a persistent async HTTP/2 pool (`ProviderBalanceReader` + bounded LRU/TTL/singleflight `CachedCollateralBalanceReader`) **only when the task uses portfolio/balance-based sizing** (`proportional`/`adaptive`/`tiered` with `proportional_balance_cap_enabled: true`, or `balance_weighted`). For confirmed mined BUYs, pre-trade collateral is reconstructed as `rpc_balance + trade_notional`. Non-portfolio modes (`fixed`, `exact_mirror`, or uncapped modes) incur **zero** leader-balance RPC overhead.
 3. **Visible Copy-Task Skip Diagnostics & Clean YAML-to-Postgres Sync** — `CopyTaskEventProcessor`, `worker.py`, and `account_dispatch.py` now log structured `copy_task_skipped` and `copy_task_dispatched` events straight to the console and `log/PolymarketCopyTradingBot.jsonl` (no more invisible skips). New `pmcopy tasks list` and `pmcopy tasks sync [--prune]` commands push YAML changes into PostgreSQL and soft-delete orphaned tasks whose YAML files were removed.
 4. **Low-Latency Hot Path** — Cached `eth_getCode` verification (halving RPC round-trips per balance check), write-through TTL + singleflight `CachedCopyTaskReader`, concurrent `asyncio.gather` follower/leader snapshot fetches, speculative task-budget pre-fetch, and bounded startup leader-balance warm-up.
 5. **Spotless OOP / SOLID Codebase Refactor** — Unified all orchestrators under `src/pmcopy/orchestrators/`, eliminated every legacy `camelCase` module filename (100% strict `snake_case`), dissolved duplicate package roots (`orchestration/`, `ports/`, `models/`), organized every loose module into cohesive subsystem packages, and split multi-thousand-line god modules into clean, single-responsibility collaborators pinned by AST architecture tests.
@@ -41,7 +41,7 @@ Every feature listed below is wired, tested, and shipping inside `src/pmcopy/`:
 ### 1. Real-Time On-Chain Leader Detection (3 Selectable Modes)
 Powered by Alchemy Polygon WebSockets with automatic HTTPS RPC derivation and hourly bandwidth/CU guards (`PMCOPY__MAX_HOURLY_WS_MB`):
 - **`on_chain_logs_only`** *(default)* — Server-side per-leader filtered `OrderFilled` event logs. Near-zero compute-unit burn and zero mempool noise.
-- **`on_chain_pending`** — Exchange-locked Polygon mempool `matchOrders` stream with fast hex calldata decoding (`calldata_decoder`) for sub-block signal visibility.
+- **`on_chain_pending`** — Exchange-locked Polygon mempool `matchOrders` stream with fast hex calldata decoding (`calldata_decoder`) for sub-block signal visibility. Needs copy tasks (`copy_tasks.enabled: true`).
 - **`confirmed+mempool_reserved`** — Pre-reserves budget on mempool sight and promotes on confirmed `OrderFilled` receipts, backed by `mined_fill_deduplicator` and `source_transaction_gate` so the same fill is never copied twice.
 
 ### 2. True Position & Exit Reconstruction (Not Just "Buy When Whale Buys")
@@ -51,8 +51,8 @@ Most toy copy bots buy happily and leave you holding the bag when the leader sca
 
 ### 3. Seven Polymorphic BUY Sizing Modes & Exact `Decimal` Math
 Zero `float` drift anywhere on the money path—every price, share, tick, and USDC cap is `Decimal` end-to-end:
-- **Sizing Strategies** — `fixed`, `exact_mirror`, `proportional`, `adaptive`, `tiered` (step-threshold multipliers), `balance_weighted`, and `portfolio_weighted` (`services/copy_sizing_v5/`), plus classic range-tiered pipeline sizing (`services/trading/copy_strategy.py`).
-- **Scoped Leader-Balance RPC Lookup** — When portfolio/balance-based sizing is enabled (`proportional`/`adaptive`/`tiered` with `proportional_balance_cap_enabled: true`, `balance_weighted`, or `portfolio_weighted`), `pmcopy` extracts the leader's Polygon funder wallet directly from the on-chain `OrderFilled` log and fetches their `pUSD` collateral via cached, singleflight async HTTP/2 RPC—keeping `require_leader_balance: true` fail-closed while adding zero RPC overhead to `fixed` or `exact_mirror` tasks.
+- **Sizing Strategies** — `fixed`, `exact_mirror`, `proportional`, `adaptive`, `tiered` (step-threshold multipliers), and `balance_weighted` (`services/copy_sizing_v5/`), plus classic range-tiered pipeline sizing (`services/trading/copy_strategy.py`).
+- **Scoped Leader-Balance RPC Lookup** — When portfolio/balance-based sizing is enabled (`proportional`/`adaptive`/`tiered` with `proportional_balance_cap_enabled: true`, or `balance_weighted`), `pmcopy` extracts the leader's Polygon funder wallet directly from the on-chain `OrderFilled` log and fetches their `pUSD` collateral via cached, singleflight async HTTP/2 RPC—keeping `require_leader_balance: true` fail-closed while adding zero RPC overhead to `fixed` or `exact_mirror` tasks.
 - **Arbitrary Tick Precision** — Native support for `0.01`, `0.005`, `0.0025`, and `0.001` Polymarket ticks (`domain/price_bound.py`) with conservative `BUY` ceiling / `SELL` floor snapping. Missing `tick_size`, `min_order_size`, or `neg_risk` fails closed—no silent `0.01` fallback exists anywhere.
 
 ### 4. Multi-Layer Risk & Market-Quality Firewall
@@ -311,20 +311,16 @@ task:
     follow_buys: true                      # copy leader BUY fills
     copy_sells: true                       # proportionally mirror leader SELL fills
     buy_on_sells: false                    # HIGH-RISK: invert leader sells into follower buys
-    counter_trade: false                   # HIGH-RISK: take the opposite outcome side
     copy_side: both                        # both | yes_only | no_only
-    copy_merges: false                     # opt into CTF merge events
-    copy_splits: false                     # opt into CTF split events
-    copy_conversions: false                # opt into neg-risk conversion events
 
   # 5. Market metadata filters (empty list / 0 = filter disabled)
   market_filter:
     enabled: true
     include_keywords: []                   # e.g. ["election", "fed"] — title must contain at least one
     exclude_keywords: []                   # e.g. ["nba", "5m"] — reject if title contains any
-    categories: []                         # allow-list of market categories
-    tokens: []                             # allow-list of token symbols
-    timeframes: []                         # allow-list of market timeframes
+    categories: []                         # allow-list of Polymarket tags, e.g. ["crypto", "politics"]
+    tokens: []                             # allow-list of coins: btc, eth, sol, xrp, doge
+    timeframes: []                         # allow-list for "up or down" markets: 5m, 15m, 1h, 4h, 24h
     min_liquidity_usdc: 0                  # minimum market liquidity in USDC (0 = disabled)
     min_volume_24h_usdc: 0                 # minimum 24h market volume in USDC (0 = disabled)
     max_days_until_close: 0                # maximum days until market close (0 = disabled)
@@ -340,11 +336,11 @@ task:
   # 7. Per-task BUY sizing strategy
   sizing:
     enabled: true
-    mode: proportional                     # fixed | exact_mirror | proportional | balance_weighted | portfolio_weighted | adaptive | tiered
+    mode: proportional                     # fixed | exact_mirror | proportional | balance_weighted | adaptive | tiered
     percentage: 5                          # % of leader notional (required > 0 for proportional / adaptive / tiered)
     fixed_amount: 3                        # USDC per copy (required > 0 for fixed mode)
     trade_multiplier: 1                    # > 0 global multiplier on calculated copy size
-    weighted_multiplier: 1                 # > 0 multiplier for balance_weighted / portfolio_weighted modes
+    weighted_multiplier: 1                 # > 0 multiplier for balance_weighted mode
     buy_min_amount: 5                      # minimum BUY notional in USDC
     buy_max_amount: 12.5                   # maximum BUY notional in USDC (0 = no task cap)
     copyable_balance_percent: 25           # (0, 100] max % of follower balance this task may size against
@@ -374,10 +370,11 @@ v1_copy_task_runtime | status=started active_tasks=1 ...
 
 - **Startup seeding vs. explicit sync (`pmcopy tasks sync`):** On normal boot, `pmcopy run` inserts newly added trader YAMLs (`status=created`) and leaves already-persisted DB rows untouched (`status=already_exists`) so runtime edits are never silently clobbered. Whenever you edit an existing `src/pmcopy/config/traders/*.yml` or remove a trader YAML, run **`pmcopy tasks sync --prune`** to push the updated strategy into PostgreSQL (`version` increments atomically) and soft-delete orphaned DB tasks that no longer have a YAML file.
 - **Aligning `offset_mode` with `max_slippage_percent`:** If `offset_mode: fixed` uses a small offset (e.g. `0.04`) while `max_slippage_percent: 8`, trades above `$0.50` will fail the offset ceiling (`price_limit_exceeds_offset`) because `8%` of `$0.70` is `$0.056 > $0.04`. Prefer `offset_mode: percentage` with `offset` matching `max_slippage_percent` (e.g. `8` and `8`) for consistent execution across all probabilities.
-- **Portfolio-based sizing & leader RPC balances:** When `proportional_balance_cap_enabled: true` (for `proportional`/`adaptive`/`tiered`) or when using `balance_weighted`/`portfolio_weighted`, `pmcopy` automatically resolves the leader's Polygon `pUSD` balance straight from the `OrderFilled` log funder wallet via cached HTTP/2 RPC and reconstructs pre-trade collateral for confirmed BUYs. Keep `require_leader_balance: true` enabled—if RPC fails, entries fail closed instead of guessing. Non-portfolio modes (`fixed`, `exact_mirror`, or uncapped modes) skip leader balance RPC entirely for minimal latency.
+- **Portfolio-based sizing & leader RPC balances:** When `proportional_balance_cap_enabled: true` (for `proportional`/`adaptive`/`tiered`) or when using `balance_weighted`, `pmcopy` automatically resolves the leader's Polygon `pUSD` balance straight from the `OrderFilled` log funder wallet via cached HTTP/2 RPC and reconstructs pre-trade collateral for confirmed BUYs. Keep `require_leader_balance: true` enabled—if RPC fails, entries fail closed instead of guessing. Non-portfolio modes (`fixed`, `exact_mirror`, or uncapped modes) skip leader balance RPC entirely for minimal latency.
 - **Multi-copier task IDs:** When multiple follower accounts follow the same trader file, each follower automatically receives an isolated task ID of the form `<name>-<follower_account_lowercase>`.
+- **After a protective exit** the market stays closed for that task, or without copy tasks for that account and leader: the bot does not buy back into it.
 - **Pausing a leader:** Set `enabled: false` in the trader file and run `pmcopy tasks sync` to pause new executions without erasing historical orders or PnL.
-- **Sizing mode agreement:** `task.sizing_mode` and `task.sizing.mode` must match (or omit one so the loader derives it). Supported modes: `fixed`, `exact_mirror`, `proportional`, `balance_weighted`, `portfolio_weighted`, `adaptive`, `tiered`.
+- **Sizing mode agreement:** `task.sizing_mode` and `task.sizing.mode` must match (or omit one so the loader derives it). Supported modes: `fixed`, `exact_mirror`, `proportional`, `balance_weighted`, `adaptive`, `tiered`.
 
 ---
 
@@ -392,10 +389,10 @@ All base configuration templates live in `src/pmcopy/config/`. Every file is opt
 | `database.yml` | PostgreSQL connection pool sizing and query timeout (`dsn` stays empty; set in `secrets.env`) | Never (`PMCOPY__DATABASE__DSN`) |
 | `wallet.yml` | Signing wallet placeholder and Polygon `chain_id` (`137` mainnet / `80002` Amoy) | Never (`PMCOPY__WALLET__PRIVATE_KEY`) |
 | `polymarket.yml` | Polygon RPC URL override (auto-derived from Alchemy WSS if blank), USDC/pUSD contract addresses, geoblock enforcement | Never |
-| `detection.yml` | Alchemy WSS detection mode (`on_chain_logs_only`, `on_chain_pending`, `confirmed+mempool_reserved`), hourly WSS MB ceiling, pending-tx thresholds, native SQLite state | Never (`PMCOPY__ALCHEMY_WSS_URL`) |
+| `detection.yml` | Alchemy WSS detection mode (`on_chain_logs_only`, `on_chain_pending`, `confirmed+mempool_reserved`), hourly WSS MB ceiling, pending-tx thresholds | Never (`PMCOPY__ALCHEMY_WSS_URL`) |
 | `copy_trading.yml` | Global copy-decision thresholds, signal age/drift caps, tier watchlist gate, and **V1 `copy_tasks` engine** switches (workers, shared price cache, budgets, re-entry locks) | No |
 | `execution.yml` | Authoritative `trading_mode` (`paper` \| `live`), execution BUY `kill_switch`, slippage, share price band, entry price drift, reservations, spread/depth gates, circuit breaker, concurrency | No |
-| `sizing.yml` | Global BUY sizing engine (`fixed`, `exact_mirror`, `proportional`, `balance_weighted`, `portfolio_weighted`, `adaptive`, `tiered`), min/max caps, trust multipliers, copyable balance % | No |
+| `sizing.yml` | Global BUY sizing engine (`fixed`, `proportional`, `adaptive`, `tiered`; with copy tasks also `exact_mirror`, `balance_weighted`), min/max caps, trust multipliers, copyable balance % | No |
 | `risk.yml` | Account exposure caps (per-market, per-leader, open positions, daily drawdown), balance-tiered headroom policy, WSS risk-mark spread filters, risk-monitor cadence | No |
 | `protective_exits.yml` | Automated risk-reducing exits: stop loss, near-max trim/close, profit lock, trailing stop, staged take-profit, leader-divergence exit (requires `risk.enable_risk_mgmt: true`) | No |
 | `market_data.yml` | Public orderbook/metadata freshness budgets, REST snapshot/bootstrap timeouts, and WSS silence/subscription timeouts | No |
@@ -580,7 +577,7 @@ Translates leader trade notional and account context into an exact `Decimal` USD
 
 ```yaml
 # src/pmcopy/config/sizing.yml
-mode: proportional                               # fixed | exact_mirror | proportional | balance_weighted | portfolio_weighted | adaptive | tiered
+mode: proportional                               # fixed | proportional | adaptive | tiered; with copy tasks also exact_mirror | balance_weighted
 percentage: 5.0                                  # % of leader trade (proportional / adaptive / tiered)
 fixed_amount: 3.0                                # Exact USDC amount (fixed mode)
 trade_multiplier: 1.0                            # Global size multiplier
@@ -599,7 +596,7 @@ trust_size_multiplier_max: 1.25
 copyable_balance_percent: 50.0                   # (0, 100] % of follower balance usable for copies
 proportional_balance_cap_enabled: false          # true caps proportional % by follower/leader balance ratio
 require_leader_balance_for_proportional: false   # true rejects if cap is enabled and leader balance is missing
-portfolio_weight_multiplier: 1.0                 # Multiplier for balance_weighted / portfolio_weighted modes
+portfolio_weight_multiplier: 1.0                 # Multiplier for balance_weighted mode
 strict_fixed_amount: true                        # true rejects if fixed_amount cannot fit; false clamps
 strict_exact_mirror: true                        # true rejects if full mirror cannot fit; false clamps
 ```
@@ -909,8 +906,10 @@ PMCOPY_ENVIRONMENT=live pmcopy trading resume --confirm LIVE --reason "go live"
 PMCOPY_ENVIRONMENT=live pmcopy run
 ```
 
+**Approvals.** Most Polymarket markets belong to "Protocol V2" by now and settle on another exchange, `ExchangeV3`. It needs its own approvals from your wallet: pUSD for buys and `PositionManager` for sells ([Polymarket's guide](https://docs.polymarket.com/migrate/polymarket-v2/api-integrations)). Without them the venue rejects every order in these markets. The bot does not set approvals.
+
 Need an emergency brake?
-- `pmcopy trading pause --reason "..."` — Blocks new live venue submissions. A running bot reads the switch every `reconcile_interval_seconds` (300 by default), so it can take up to five minutes. To stop at once, stop the process.
+- `pmcopy trading pause [--reason "..."]` — Blocks new live venue submissions; stop-losses keep working. A running bot notices within about two seconds.
 - `pmcopy trading full-stop` — Durable emergency stop: blocks every live submission **and cancels all resting venue orders**. By design, `pmcopy trading resume` refuses to override a `full-stop`; clearing it requires an explicit operator confirmation (`pmcopy trading clear-full-stop --confirm LIVE --reason "..."`).
 
 ---

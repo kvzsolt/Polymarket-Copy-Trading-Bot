@@ -74,7 +74,9 @@ class CopyTaskAdmissionEngine:
                 return TaskAdmissionDecision(False, "required_keyword_missing")
             if any(word in title for word in market_filter.exclude_keywords):
                 return TaskAdmissionDecision(False, "excluded_keyword")
-            if market_filter.categories and category not in market_filter.categories:
+            if market_filter.categories and not {
+                label.strip() for label in category.split(",")
+            }.intersection(market_filter.categories):
                 return TaskAdmissionDecision(False, "category_filtered")
             if market_filter.tokens and context.token_symbol not in market_filter.tokens:
                 return TaskAdmissionDecision(False, "token_filtered")

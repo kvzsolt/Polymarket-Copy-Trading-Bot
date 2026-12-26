@@ -386,8 +386,7 @@ def _build_pending_copy_tracker(
         deadline_seconds=float(getattr(oc_cfg, "pending_copy_confirmation_deadline_seconds", 60.0)),
         max_tracked=int(getattr(oc_cfg, "pending_copy_confirmation_max_tracked", 2048)),
         # Auto-unwind stays design-only: the flag is accepted but no requester
-        # is wired, so enabling it cannot move money (see
-        # docs/known_limitations.md).
+        # is wired, so enabling it cannot move money.
         unwind_hook=None,
     )
 
@@ -590,7 +589,6 @@ async def _reap_reservations_once(contexts: list["TradingContext"]) -> None:
     management is disabled. Reuses the vetted per-context reaper, which only
     releases reservations whose linked order reconciliation confirms is
     venue-terminal — duplicate-order / stale-lock protections are preserved.
-    See ``docs/concurrency-audit-response.md`` (C8-adjacent gap).
     """
     from pmcopy.services.risk.risk_monitor import _reap_expired_reservations_for_context
 

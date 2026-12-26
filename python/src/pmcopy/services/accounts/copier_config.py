@@ -91,6 +91,7 @@ import yaml
 from pydantic import SecretStr
 
 from pmcopy.config.env import SignatureType, WalletConfig
+from pmcopy.config.loader import deployment_secrets_file, read_copier_wallet_variables
 from pmcopy.services.accounts.multi_user_config import (
     RuntimeUser,
     UserFollowConfig,
@@ -690,7 +691,8 @@ def load_runtime_users_from_copiers(copiers_file: str, config: "AppConfig") -> l
     # Process-wide single mode: the authoritative control stays
     # execution.trading_mode; every copier must declare exactly it.
     trading_mode = str(config.execution.trading_mode or "paper").strip().lower()
-    environ = dict(os.environ)
+    # A variable of the shell wins over the same one in secrets.env.
+    environ = read_copier_wallet_variables(deployment_secrets_file()) | dict(os.environ)
 
     parsed = [
         _copier_runtime_user(

@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 from types import MappingProxyType
 from typing import ClassVar, final, override
@@ -107,11 +107,15 @@ def calculate_trade_size_adaptive_percentage(
 
 
 def parse_tiered_multipliers(tiers_str: str | None) -> list[MultiplierTier]:
-    """Parse ``min-max:multiplier`` and ``min+:multiplier`` non-overlapping tiers."""
+    """Parse ``min-max:multiplier``, ``min+:multiplier`` and ``min:multiplier`` tiers.
+
+    A bare minimum reaches up to the next tier, as in the copy tasks and the documentation.
+    """
     if not tiers_str or not str(tiers_str).strip():
         return []
 
     tiers: list[MultiplierTier] = []
+    steps: list[MultiplierTier] = []
     defs = [part.strip() for part in str(tiers_str).split(",") if part.strip()]
 
     for raw_tier in defs:
@@ -134,7 +138,13 @@ def parse_tiered_multipliers(tiers_str: str | None) -> list[MultiplierTier]:
             continue
 
         if "-" not in range_part:
-            raise ValueError(f'Invalid range format in tier "{raw_tier}". Use "min-max" or "min+"')
+            min_usdc = _to_decimal(range_part, "-1")
+            if min_usdc < _DECIMAL_ZERO:
+                raise ValueError(
+                    f'Invalid range format in tier "{raw_tier}". Use "min", "min-max" or "min+"'
+                )
+            steps.append(MultiplierTier(min_usdc=min_usdc, max_usdc=None, multiplier=multiplier))
+            continue
 
         min_part, max_part = range_part.split("-", 1)
         min_usdc = _to_decimal(min_part, "-1")
@@ -148,6 +158,14 @@ def parse_tiered_multipliers(tiers_str: str | None) -> list[MultiplierTier]:
 
         tiers.append(MultiplierTier(min_usdc=min_usdc, max_usdc=max_usdc, multiplier=multiplier))
 
+    starts = sorted(tier.min_usdc for tier in (*tiers, *steps))
+    for step in steps:
+        following = [start for start in starts if start > step.min_usdc]
+        # The lowest step also covers what is below it.
+        first = Decimal(0) if step.min_usdc == starts[0] else step.min_usdc
+        tiers.append(
+            replace(step, min_usdc=first, max_usdc=following[0] if following else None)
+        )
     tiers.sort(key=lambda tier: tier.min_usdc)
 
     for idx in range(len(tiers) - 1):

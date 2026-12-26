@@ -157,8 +157,7 @@ class ProvisionalPendingSourceBuilder:
     fire, so a provisional copy of a mempool sighting that is dropped or
     replaced before mining is not unwound by this runtime. Only the
     dispatcher's staleness budget and confidence floor remain active. Operate
-    this mode only after a paper soak and with an explicit unwind procedure
-    (see ``docs/audit/pending_detection_notes.md``).
+    this mode only after a paper soak and with an explicit unwind procedure.
     """
 
     def __init__(

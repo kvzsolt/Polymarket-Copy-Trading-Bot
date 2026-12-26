@@ -7,6 +7,12 @@ from collections.abc import Awaitable, Mapping
 from typing import Protocol
 
 from pmcopy.services.trading.trading_permission import TradingPausedError
+from pmcopy.utils.logger import get_logger
+
+logger = get_logger("TradingControl")
+
+# How long a running bot may take to notice ``pmcopy trading pause``.
+TRADING_CONTROL_REFRESH_SECONDS = 2.0
 
 
 class TradingPermissionRefreshPort(Protocol):
@@ -97,19 +103,24 @@ class TradingPermissionRuntime:
         Args:
             interval_seconds: Positive configured refresh interval.
 
+        A failed pass blocks submissions by itself, and the next one may work again.
+
         Raises:
             ValueError: If the interval is not positive.
-            TradingPausedError: If a refresh pass fails.
         """
 
         if interval_seconds <= 0:
             raise ValueError("trading-control refresh interval must be positive")
         while True:
-            await self.refresh_once()
+            try:
+                await self.refresh_once()
+            except TradingPausedError as exc:
+                logger.warning("trading_control_refresh_failed | error=%s", exc)
             await self._sleeper.sleep(interval_seconds)
 
 
 __all__ = [
+    "TRADING_CONTROL_REFRESH_SECONDS",
     "AsyncioPermissionRefreshSleeper",
     "PermissionRefreshSleeper",
     "TradingPermissionRefreshPort",

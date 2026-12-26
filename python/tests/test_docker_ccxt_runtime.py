@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 #: The production image base, pinned to the exact interpreter patch the test
 #: suite runs on (Python 3.13.15). Verified against the registry on
-#: 2026-10-13; see docs/docker.md for the recorded digests.
+#: 2026-10-13.
 PINNED_BASE = "python:3.13.15-slim-bookworm"
 
 
@@ -74,7 +74,7 @@ def test_image_matches_the_repository_python_minor() -> None:
     The repository targets Python 3.13 only (``requires-python >=3.13,<3.14``)
     and the suite is green on 3.13.15, so the image is pinned to the same
     interpreter patch (``python:3.13.15-slim-bookworm``, registry-verified —
-    see docs/docker.md). Task 20 restored the strict equality that Task 17
+    see the Dockerfile). Task 20 restored the strict equality that Task 17
     had temporarily relaxed while the image stayed on 3.12.
     """
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))

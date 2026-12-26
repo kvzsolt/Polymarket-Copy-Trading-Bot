@@ -1,5 +1,5 @@
 # Polymarket Copy Trading Bot — CCXT-only main branch image.
-# Build and operator commands: docs/docker.md.
+# Build and operator commands: README.md (Docker Compose Deployment).
 #
 # Multi-stage build (Task 20): the builder stage compiles the pure-Python
 # wheel from the checkout; the runtime stage installs that wheel plus the

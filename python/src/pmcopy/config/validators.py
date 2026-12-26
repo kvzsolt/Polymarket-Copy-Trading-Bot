@@ -358,6 +358,15 @@ def _validate_semantics(cfg: AppConfig, errors: list[str]) -> None:
 def _validate_detection_mode(cfg: AppConfig, errors: list[str]) -> None:
     """Fail closed unless ``detection.mode`` and Alchemy WSS settings are strictly valid."""
 
+    if not cfg.copy_trading.copy_tasks.enabled and cfg.sizing.mode in {
+        "exact_mirror",
+        "balance_weighted",
+        "portfolio_weighted",
+    }:
+        errors.append(
+            f"sizing.mode={cfg.sizing.mode} needs copy_trading.copy_tasks.enabled=true. Without "
+            "copy tasks only fixed, proportional, adaptive and tiered work."
+        )
     detection = cfg.detection
     oc = detection.onchain
     try:
@@ -369,6 +378,11 @@ def _validate_detection_mode(cfg: AppConfig, errors: list[str]) -> None:
             "(or alias on_chain_confirmed+mempool_reserved)."
         )
         return
+    if parsed_mode is DetectionMode.ON_CHAIN_PENDING and not cfg.copy_trading.copy_tasks.enabled:
+        errors.append(
+            "detection.mode=on_chain_pending needs copy_trading.copy_tasks.enabled=true. A pending "
+            "trade has no block time, and without copy tasks every buy of unknown age is refused."
+        )
 
     if _alchemy_key_from_url(oc.alchemy_wss_url, expected_scheme="wss") is None:
         errors.append(

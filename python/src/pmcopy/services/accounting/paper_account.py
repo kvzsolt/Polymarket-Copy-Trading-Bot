@@ -25,6 +25,8 @@ class PaperLedger(Protocol):
 
     async def cash_flow(self) -> Decimal: ...
 
+    async def forget_open_orders(self) -> None: ...
+
     async def settle(self, condition_id: str, token_id: str, payout: Decimal) -> bool: ...
 
 
@@ -81,6 +83,11 @@ class PaperAccount:
         """Return the starting balance plus every simulated trade since then."""
 
         return max(Decimal(0), self._starting_cash + await self._ledger.cash_flow())
+
+    async def start(self) -> None:
+        """Drop what the last run left unfinished."""
+
+        await self._ledger.forget_open_orders()
 
     async def holdings(self) -> list[dict[str, object]]:
         """Return the open positions in the shape of Polymarket's position list."""

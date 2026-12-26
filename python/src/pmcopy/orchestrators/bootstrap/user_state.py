@@ -233,7 +233,7 @@ def ensure_runtime_follows(
     leader with no follow entry is NOT followed. There is no implicit union
     of the global leader set into every copier.
 
-    LEGACY MIGRATION (documented in ``docs/02-configuration.md``): when
+    LEGACY MIGRATION: when
     exactly ONE user account exists AND its follows did NOT come from
     explicit operator configuration (``RuntimeUser.follows_explicit`` is
     False — the config-less single-account fallback), the historical default

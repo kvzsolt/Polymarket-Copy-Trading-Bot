@@ -83,6 +83,7 @@ from pmcopy.utils.logger import (
     configure_logging as _default_configure_logging,
     get_logger,
     print_error as _default_print_error,
+    print_warning,
     redact_error_detail,
 )
 from pmcopy.utils.wallet_balance import get_my_balance as _default_get_my_balance
@@ -557,6 +558,10 @@ async def _run_application(
     live_positions_by_user: dict[str, list[dict]] = {}
     health_reports_by_user = {}
 
+    for state in user_states.values():
+        if state.paper_account is not None:
+            await state.paper_account.start()
+
     for runtime_user in runtime_users:
         logger.info(
             "startup_stage | stage=live_positions_fetch_started user=%s",
@@ -640,6 +645,13 @@ async def _run_application(
     monitored_leaders = [leader for leader, contexts in contexts_by_leader.items() if contexts]
     application.readiness.update(monitored_leader_count=len(monitored_leaders))
 
+    if not application.config.copy_trading.copy_tasks.enabled and monitored_leaders:
+        print_warning(
+            "copy tasks are off, so the task: block of the trader files (sizing, price limits, "
+            "filters, budgets) has no effect; sizing.yml and risk.yml decide. Set "
+            "copy_trading.copy_tasks.enabled: true to use it."
+        )
+
     if not monitored_leaders:
         logger.warning(
             "no_leaders_monitored",
@@ -690,7 +702,10 @@ async def _run_application(
         list(risk_contexts_by_user.values()),
         failures_out=reconcile_failures,
     )
-    from pmcopy.orchestrators.lifecycle.trading_permission_runtime import TradingPermissionRuntime
+    from pmcopy.orchestrators.lifecycle.trading_permission_runtime import (
+        TRADING_CONTROL_REFRESH_SECONDS,
+        TradingPermissionRuntime,
+    )
 
     trading_permission_runtime = TradingPermissionRuntime(
         permissions={
@@ -1074,14 +1089,11 @@ async def _run_application(
             supervised.append(_Supervised(name="auto-trader-paper", factory=paper_evaluation.run))
 
         if not application.config.execution.paper_trade_only:
-            control_refresh_interval = float(
-                application.config.reconciliation.reconcile_interval_seconds
-            )
             supervised.append(
                 _Supervised(
                     name="trading-control-refresh",
                     factory=lambda: trading_permission_runtime.run(
-                        interval_seconds=control_refresh_interval
+                        interval_seconds=TRADING_CONTROL_REFRESH_SECONDS
                     ),
                 )
             )

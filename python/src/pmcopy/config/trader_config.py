@@ -122,6 +122,14 @@ class TraderTaskReactionConfig(_FrozenModel):
     copy_splits: bool = False
     copy_conversions: bool = False
 
+    @model_validator(mode="after")
+    def _reject_what_does_nothing(self) -> "TraderTaskReactionConfig":
+        """An option that is accepted but never works is worse than an error."""
+        for name in ("counter_trade", "copy_merges", "copy_splits", "copy_conversions"):
+            if getattr(self, name):
+                raise ValueError(f"task reaction {name}: true is not supported")
+        return self
+
 
 class TraderTaskMarketFilterConfig(_FrozenModel):
     """Metadata-based task eligibility filters."""
@@ -196,6 +204,11 @@ class TraderTaskSizingConfig(_FrozenModel):
         if normalized not in _SIZING_MODE_ALIASES:
             raise ValueError(f"unsupported task sizing mode: {self.mode!r}")
         canonical = _SIZING_MODE_ALIASES[normalized]
+        if canonical == "portfolio_weighted":
+            raise ValueError(
+                "task sizing mode portfolio_weighted is not supported: the leader's portfolio is "
+                "not read, so every buy would be refused"
+            )
         for name in (
             "percentage",
             "fixed_amount",

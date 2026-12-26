@@ -142,7 +142,8 @@ class TestSlice1ConfigModesAndTrackedUsers:
                 detection={
                     "mode": raw_mode,
                     "onchain": {"alchemy_wss_url": ALCHEMY_WSS},
-                }
+                },
+                copy_trading={"copy_tasks": {"enabled": True}},
             ),
             config_dir=tmp_path,
             secrets_path=tmp_path / "absent.env",

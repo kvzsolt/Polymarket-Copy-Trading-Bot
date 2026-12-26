@@ -1,4 +1,4 @@
-# CCXT-only main branch stack. See docs/docker.md for setup and upgrades.
+# CCXT-only main branch stack. See README.md (Docker Compose Deployment) for setup.
 #
 # Usage:
 #   docker compose up -d postgres  # PG only

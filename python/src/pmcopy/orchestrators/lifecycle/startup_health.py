@@ -364,6 +364,19 @@ async def normalize_startup_order_statuses(pool, *, user_id: str) -> OrderStartu
                     preserved_count,
                 )
 
+            # These were written before the request went out, so the order may be on the venue
+            # although its id never came back. The recovery without an id looks for it.
+            await conn.execute(
+                """
+                UPDATE orders
+                SET
+                    status = 'submitted_unconfirmed',
+                    last_error = COALESCE(last_error, 'outcome_unknown_after_restart'),
+                    updated_at = now()
+                WHERE user_id = $1 AND status IN ('pending', 'delayed') AND order_id IS NULL
+                """,
+                user_id,
+            )
             await conn.execute(
                 """
                 UPDATE orders
@@ -373,7 +386,7 @@ async def normalize_startup_order_statuses(pool, *, user_id: str) -> OrderStartu
                     updated_at = now()
                 WHERE user_id = $1
                   AND (
-                    (status IN ('pending', 'pending_lock', 'delayed') AND order_id IS NULL)
+                    (status = 'pending_lock' AND order_id IS NULL)
                     OR status LIKE 'retry_pending_%'
                   )
                 """,

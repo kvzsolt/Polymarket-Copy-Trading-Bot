@@ -619,12 +619,33 @@ _FLAT_PMCOPY_ENV_ROUTES: dict[str, tuple[str, ...]] = {
 }
 
 
+def is_copier_wallet_variable(key: str) -> bool:
+    """Return whether ``key`` can hold a wallet of ``copiers.yml`` (``*_env`` fields)."""
+    return not key.startswith("PMCOPY") and key.endswith(("_FUNDER_ADDRESS", "_PRIVATE_KEY"))
+
+
+def deployment_secrets_file() -> Path:
+    """Return the ``secrets.env`` that this deployment reads."""
+    return _resolve_deployment_root() / _SECRETS_ENV
+
+
+def read_copier_wallet_variables(secrets_file: Path) -> dict[str, str]:
+    """Return the wallet variables of ``secrets.env``; Docker passes them on, a shell does not."""
+    if not secrets_file.is_file():
+        return {}
+    return {
+        key: value
+        for key, value in dotenv_values(secrets_file).items()
+        if value and is_copier_wallet_variable(key)
+    }
+
+
 def _read_secret_overrides(contents: str) -> dict[str, Any]:
     """Parse nested application secrets, rejecting the legacy PG key.
 
     ``PMCOPY_ENVIRONMENT`` is allowed through (it is consumed earlier by
     ``_resolve_environment``); the pre-split ``POSTGRES_PASSWORD`` is
-    rejected with a migration hint pointing at db.env and docs/docker.md.
+    rejected with a migration hint pointing at db.env and the README.
     """
     seen: set[str] = set()
     lines = contents.splitlines()
@@ -649,17 +670,20 @@ def _read_secret_overrides(contents: str) -> dict[str, Any]:
         if key == "POSTGRES_PASSWORD":
             # T15 split: the database superuser password lives ONLY in
             # db.env (read by the compose postgres service; see
-            # docs/docker.md). Toleration kept a stale copy here silently
+            # the README). Toleration kept a stale copy here silently
             # diverging from the real one, so reject with the migration
             # path instead of skipping. Never echo the supplied value.
             raise EnvValidationError(
                 "secrets.env no longer accepts POSTGRES_PASSWORD: the "
                 "database password moved to db.env (postgres-only file); "
-                "see docs/docker.md"
+                "see the Docker section of README.md"
             )
         if key == "PMCOPY_ENVIRONMENT":
             # The documented environment selector, consumed before this
             # layer by _resolve_environment.
+            continue
+        if is_copier_wallet_variable(key):
+            # Named by ``config/copiers.yml`` and read with it.
             continue
         if not key.startswith("PMCOPY__"):
             raise EnvValidationError(

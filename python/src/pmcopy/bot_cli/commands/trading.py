@@ -23,7 +23,7 @@ def register_trading_command(subparsers: argparse._SubParsersAction) -> None:
     actions.add_parser("status", help="Show the current trading control")
 
     pause = actions.add_parser("pause", help="Block new live venue submissions")
-    pause.add_argument("--reason", required=True)
+    pause.add_argument("--reason", default="paused by the operator")
     pause.add_argument("--operator", default=os.getenv("USER", "cli"))
 
     stop = actions.add_parser(

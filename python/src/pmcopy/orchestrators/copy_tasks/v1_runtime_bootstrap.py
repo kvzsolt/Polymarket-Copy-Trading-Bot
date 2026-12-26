@@ -18,6 +18,7 @@ import asyncio
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from datetime import datetime, timezone
 from decimal import Decimal
+from functools import partial
 from typing import cast
 
 import asyncpg
@@ -50,6 +51,7 @@ from pmcopy.services.copy_tasks.event_routing import (
 )
 from pmcopy.services.providers.provider_balances import CachedCollateralBalanceReader
 from pmcopy.services.telemetry.latency import PipelineLatency
+from pmcopy.services.copy_tasks.market_facts import MarketFactsReader
 from pmcopy.services.copy_tasks.price_cache import MarketPriceCacheSink
 from pmcopy.services.copy_tasks.reconciliation import TaskBudgetReconciliationService
 from pmcopy.services.copy_tasks.service import CopyTaskConflict
@@ -72,6 +74,7 @@ from pmcopy.storage.postgres.task_budget_repository import (
     DatabasePool as TaskBudgetDatabasePool,
     PostgresTaskBudgetRepository,
 )
+from pmcopy.utils.fetch_data import fetch_data
 from pmcopy.utils.logger import get_logger
 
 logger = get_logger("V1CopyTaskRuntime")
@@ -641,6 +644,8 @@ async def start_v1_copy_task_runtime(
             workers=bundle.workers,
             normalizer=LeaderEventNormalizer(clock=_CallableClock(active_clock), latency=latency),
             buy_scope_guard=buy_scope_guard,
+            active_tasks=cached_task_reader.list_active,
+            market_facts=MarketFactsReader(partial(fetch_data, silent=True)),
         )
         if bundle.workers is not None
         else None

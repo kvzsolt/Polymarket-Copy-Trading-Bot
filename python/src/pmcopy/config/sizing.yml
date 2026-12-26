@@ -2,8 +2,9 @@
 # Purpose: translate leader size/account context into an exact pUSD amount
 # before account risk caps and venue minimums are applied.
 # Options: mode is fixed | exact_mirror | proportional | balance_weighted |
-# portfolio_weighted | adaptive | tiered; adaptive_basis is trade_size |
-# performance; 0 disables only the documented ceilings/thresholds.
+# adaptive | tiered (exact_mirror and balance_weighted need copy tasks);
+# adaptive_basis is trade_size | performance; 0 disables only the documented
+# ceilings/thresholds.
 # Trade-offs: fixed is predictable but ignores leader conviction; exact mirror
 # is faithful but bankroll-unsafe; proportional scales simply; weighted modes
 # fit bankroll/portfolio but need more leader data; adaptive/tiered are flexible

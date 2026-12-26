@@ -7,7 +7,7 @@
 # Trade-offs: stricter/lower admission limits reject more late or degraded
 # signals; larger queues/caches/concurrency improve burst handling but use more
 # memory/provider capacity. Enabling copy_tasks adds durable per-trader policy
-# but currently requires detection.mode=polling.
+# (budgets, price limits, filters).
 #
 # This file owns only the global copy-trading settings. Followed leaders are
 # NOT configured here — each followed leader lives in exactly one file:
