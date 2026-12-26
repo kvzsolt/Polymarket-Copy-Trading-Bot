@@ -776,13 +776,15 @@ async fn a_copied_sell_closes_the_lots_of_its_own_trader() {
     assert_eq!(text(&pool, lots).await, "newer:0,older:10");
 }
 
-/// The wallet is read while a buy is on its way: the exchange took the money already, the bot has
-/// not booked it. Booking it later must not take the same money again.
+/// The wallet is read while orders are on their way: the exchange moved the money already, the bot
+/// has not booked it. Booking it later must not count it again, and what the open orders cannot
+/// explain counts at once.
 #[tokio::test]
-async fn cash_read_during_an_order_is_not_reduced_twice() {
+async fn cash_read_during_an_order_counts_every_dollar_once() {
     let (_pg, pool, account) = account().await;
-    let read = async |usdc: i64, seconds: i64| {
-        let at = Utc::now() + Duration::seconds(seconds);
+    let clock = std::cell::Cell::new(Utc::now());
+    let cash_after_reading = async |usdc: i64| {
+        clock.set(clock.get() + Duration::seconds(20));
         AccountExposureRepo::record_cash_observation(
             &pool,
             account,
@@ -791,67 +793,90 @@ async fn cash_read_during_an_order_is_not_reduced_twice() {
             Decimal::from(usdc),
             "pUSD",
             "test",
-            at,
+            clock.get(),
         )
         .await
         .expect("read cash");
-        at
+        cash(&pool, account).await
     };
-    let cash = async || {
-        let mut conn = pool.acquire().await.expect("conn");
-        SettledCash::read(&mut conn, account)
+    let open = async |key: &str, side: &str, usdc: i64, shares: i64| {
+        open_order(&pool, key, json!({"token_id": "1"})).await;
+        sqlx::query(
+            "INSERT INTO order_reservations (id, user_id, order_intent_key, condition_id, token_id,
+                 side, reason, reserved_usdc, reserved_size, status, created_at, updated_at,
+                 expires_at)
+             VALUES ($1, $2, $1, '0xc', '1', $3, 'test', $4, $5, 'active', 0, 0, 0)",
+        )
+        .bind(key)
+        .bind(WALLET)
+        .bind(side)
+        .bind(usdc.to_string())
+        .bind(shares.to_string())
+        .execute(&pool)
+        .await
+        .expect("reservation");
+    };
+    let book = async |key: &str, side: &str, shares: i64| {
+        let booked = OrdersAndFillsRepo::book_reconciled_fill_and_position(
+            &pool,
+            WALLET,
+            Some(LEADER),
+            key,
+            key,
+            "0xc",
+            "1",
+            side,
+            Decimal::ZERO,
+            Decimal::from(shares),
+            Decimal::new(50, 2),
+            Some(Decimal::ZERO),
+            1_765_000_000,
+            "all",
+            Some("filled_reconciled"),
+        )
+        .await
+        .expect("book");
+        assert!(booked, "{key}");
+        sqlx::query("UPDATE order_reservations SET status = 'released' WHERE id = $1")
+            .bind(key)
+            .execute(&pool)
             .await
-            .expect("cash")
-            .expect("was read")
+            .expect("release");
+        cash(&pool, account).await
     };
-    read(100, 0).await;
-    open_order(&pool, "buy", json!({"token_id": "1"})).await;
-    let at = read(90, 20).await;
-    assert_eq!(
-        cash().await.current_usdc(),
-        Decimal::from(100),
-        "not booked yet"
-    );
-    assert_eq!(
-        cash().await.read_at.timestamp(),
-        at.timestamp(),
-        "but read just now"
-    );
 
-    let booked = OrdersAndFillsRepo::book_reconciled_fill_and_position(
-        &pool,
-        WALLET,
-        Some(LEADER),
-        "buy",
-        "buy",
-        "0xc",
-        "1",
-        "BUY",
-        Decimal::ZERO,
-        Decimal::from(20),
-        Decimal::new(50, 2),
-        Some(Decimal::ZERO),
-        1_765_000_000,
-        "all",
-        Some("filled_reconciled"),
-    )
-    .await
-    .expect("book");
-    assert!(booked);
-    assert_eq!(cash().await.current_usdc(), Decimal::from(90));
-    read(90, 40).await;
-    assert_eq!(
-        cash().await.current_usdc(),
-        Decimal::from(90),
-        "nothing is open"
-    );
+    assert_eq!(cash_after_reading(100).await, 100);
+    // The exchange took the ten dollars before the bot booked the buy.
+    open("buy", "BUY", 10, 20).await;
+    assert_eq!(cash_after_reading(100).await, 100, "not executed yet");
+    assert_eq!(cash_after_reading(90).await, 100, "maybe executed");
+    assert_eq!(book("buy", "BUY", 20).await, 90);
+    assert_eq!(cash_after_reading(90).await, 90, "nothing is open");
 
-    // An order that never ends must not freeze the cash.
-    open_order(&pool, "stuck", json!({"token_id": "1"})).await;
-    read(50, 60).await;
-    assert_eq!(cash().await.current_usdc(), Decimal::from(90));
-    read(50, 700).await;
-    assert_eq!(cash().await.current_usdc(), Decimal::from(50));
+    // Thirty dollars are withdrawn while the next buy is open.
+    open("second", "BUY", 10, 20).await;
+    assert_eq!(cash_after_reading(50).await, 60, "seen at once");
+    assert_eq!(book("second", "BUY", 20).await, 50);
+
+    // A sell brings ten dollars, and forty are paid in.
+    open("sell", "SELL", 0, 20).await;
+    assert_eq!(cash_after_reading(60).await, 50, "maybe executed");
+    assert_eq!(
+        cash_after_reading(100).await,
+        80,
+        "20 shares bring less than 20"
+    );
+    assert_eq!(book("sell", "SELL", 20).await, 90);
+    assert_eq!(cash_after_reading(100).await, 100, "nothing is open");
+}
+
+async fn cash(pool: &PgPool, account: Uuid) -> i64 {
+    let mut conn = pool.acquire().await.expect("conn");
+    let cash = SettledCash::read(&mut conn, account)
+        .await
+        .expect("cash")
+        .expect("was read");
+    i64::try_from(cash.current_usdc()).expect("whole dollars")
 }
 
 #[test]

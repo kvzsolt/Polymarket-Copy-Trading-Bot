@@ -2419,8 +2419,7 @@ impl VenueReconciler {
         let balance_consistent = match self.gateway.get_collateral_balance_usdc(3, now_epoch).await
         {
             Ok(Some(remote_cash)) => {
-                // The reading from before the lost order, plus everything booked since. A newer one
-                // could contain the lost order already and would always look consistent.
+                // The cash without the lost order: what is reserved for it was not deducted.
                 let mut conn = self
                     .pool
                     .acquire()
@@ -2443,11 +2442,17 @@ impl VenueReconciler {
                             .zip(expected_px)
                             .map(|(sh, px)| (sh * px).abs())
                             .unwrap_or(Decimal::ZERO);
-                        // If a BUY had silently executed, remote cash would have dropped by ~expected_notional.
-                        // Absence is consistent only when remote_cash >= expected_cash - 0.01 (or matches within tolerance).
-                        if expected_side == OrderSide::Buy && expected_notional > Decimal::new(1, 2)
+                        // If a BUY had silently executed, remote cash would have dropped by
+                        // ~expected_notional. Rounded fees of other orders may miss a few cents.
+                        let tolerance = (expected_notional / Decimal::TEN).max(Decimal::new(1, 2));
+                        // By then the exchange lists every trade. A withdrawal at the wrong moment
+                        // must not keep the market blocked for good.
+                        if now_epoch.saturating_sub(placed_at) > TRADES_ARE_LISTED_SECONDS {
+                            position_consistent && no_unbound_candidates
+                        } else if expected_side == OrderSide::Buy
+                            && expected_notional > Decimal::new(1, 2)
                         {
-                            remote_cash + Decimal::new(1, 2) >= expected_cash
+                            remote_cash + tolerance >= expected_cash
                         } else {
                             (remote_cash - expected_cash).abs() <= Decimal::new(1, 2)
                                 || no_unbound_candidates
@@ -2506,6 +2511,9 @@ enum LostOrderFit {
     NoTime,
     Different,
 }
+
+/// After this long the exchange shows a trade for sure.
+const TRADES_ARE_LISTED_SECONDS: i64 = 600;
 
 /// The lost order was matched at once or never. The clocks may differ by a minute.
 const LOST_ORDER_EARLIEST: i64 = -60;

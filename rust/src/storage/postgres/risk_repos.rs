@@ -1178,52 +1178,28 @@ pub struct AccountExposureSnapshot {
     pub cash_change_since_observation: Decimal,
 }
 
-/// Cash of a live account: a reading of the wallet plus everything booked since.
+/// Cash of a live account: the last reading of the wallet plus everything booked since.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettledCash {
     pub observed_usdc: Decimal,
     pub change_since_usdc: Decimal,
     pub covered_fill_id: i64,
     pub collateral_asset: String,
-    /// When the wallet was read last. That can be later than the reading used here.
     pub read_at: DateTime<Utc>,
 }
 
-/// How much older than the newest reading the one without open orders may be.
-const SETTLED_READING_MAX_AGE_SECONDS: i32 = 600;
-
 impl SettledCash {
     /// Read the cash of `account`, or `None` before the first reading.
-    ///
-    /// While an order is open, nobody can tell whether a reading already contains it, and booking
-    /// its fill would count the money twice. So the last reading without open orders is the base.
-    /// An order that stays open for long must not freeze the cash: then the newest reading counts.
     pub async fn read(conn: &mut PgConnection, account: Uuid) -> BotResult<Option<Self>> {
         let row = sqlx::query(
-            "WITH newest AS (
+            "WITH base AS (
                  SELECT cash_amount, covered_fill_id, collateral_asset, observed_at
                  FROM trade_account_cash_observations
                  WHERE canonical_account_id = $1 AND cash_amount IS NOT NULL
                  ORDER BY financial_revision DESC
                  LIMIT 1
-             ), settled AS (
-                 SELECT cash_amount, covered_fill_id, collateral_asset, observed_at
-                 FROM trade_account_cash_observations
-                 WHERE canonical_account_id = $1 AND coverage = 'complete'
-                 ORDER BY financial_revision DESC
-                 LIMIT 1
-             ), base AS (
-                 SELECT reading.*, (SELECT observed_at FROM newest) AS read_at
-                 FROM (
-                     SELECT s.*, 0 AS rank FROM settled s JOIN newest n
-                         ON s.observed_at >= n.observed_at - make_interval(secs => $2)
-                     UNION ALL
-                     SELECT *, 1 AS rank FROM newest
-                 ) reading
-                 ORDER BY rank
-                 LIMIT 1
              )
-             SELECT b.cash_amount::text AS observed, b.covered_fill_id, b.collateral_asset, b.read_at,
+             SELECT b.cash_amount::text AS observed, b.covered_fill_id, b.collateral_asset, b.observed_at,
                     (COALESCE((
                          SELECT SUM(
                              CASE UPPER(f.side) WHEN 'SELL' THEN 1 WHEN 'BUY' THEN -1 ELSE 0 END
@@ -1247,7 +1223,6 @@ impl SettledCash {
              FROM base b",
         )
         .bind(account)
-        .bind(SETTLED_READING_MAX_AGE_SECONDS)
         .fetch_optional(conn)
         .await
         .map_err(|e| BotError::Storage(format!("read account cash failed: {e}")))?;
@@ -1256,8 +1231,41 @@ impl SettledCash {
             change_since_usdc: parse_dec(&r.get::<String, _>("change")),
             covered_fill_id: r.get("covered_fill_id"),
             collateral_asset: r.get("collateral_asset"),
-            read_at: r.get("read_at"),
+            read_at: r.get("observed_at"),
         }))
+    }
+
+    /// The cash behind a wallet balance that was read while orders are open.
+    ///
+    /// Nobody can tell yet whether `balance_usdc` already contains them, and booking their fills
+    /// would count the money twice. So the cash known before stays, as far as the open orders can
+    /// explain the difference: at most what is reserved for the buys, and one dollar per share of
+    /// the sells. The rest is a withdrawal, a deposit or a trade by hand and counts at once.
+    async fn behind_open_orders(
+        conn: &mut PgConnection,
+        account: Uuid,
+        user_id: &str,
+        balance_usdc: Decimal,
+    ) -> BotResult<Decimal> {
+        let Some(known) = Self::read(conn, account).await? else {
+            return Ok(balance_usdc);
+        };
+        let row = sqlx::query(
+            "SELECT COALESCE(SUM(reserved_usdc::numeric) FILTER (WHERE side = 'BUY'), 0)::text AS buys,
+                    COALESCE(SUM(reserved_size::numeric) FILTER (WHERE side = 'SELL'), 0)::text AS sells
+             FROM order_reservations
+             WHERE user_id = $1 AND status = 'active'",
+        )
+        .bind(user_id)
+        .fetch_one(conn)
+        .await
+        .map_err(|e| BotError::Storage(format!("read money in open orders failed: {e}")))?;
+        let buys = parse_dec(&row.get::<String, _>("buys"));
+        let sells = parse_dec(&row.get::<String, _>("sells"));
+        Ok(known
+            .current_usdc()
+            .min(balance_usdc + buys)
+            .max(balance_usdc - sells))
     }
 
     #[must_use]
@@ -1818,8 +1826,8 @@ impl AccountExposureRepo {
     /// Persist a verified cash observation under `PostgresAccountFinancialLock`, optionally
     /// verifying that `(max_fill_id, max_movement_id)` has not changed since the pre-HTTP-fetch
     /// checkpoint. Returns `Ok(false)` without writing if a fill or cash movement landed while the
-    /// off-lock venue balance read was in flight. While an order is open the reading is stored as
-    /// `incomplete`, see [`SettledCash`].
+    /// off-lock venue balance read was in flight. While an order is open the cash is an
+    /// estimate and stored as `incomplete`, see [`SettledCash::behind_open_orders`].
     #[allow(clippy::too_many_arguments)]
     pub async fn record_cash_observation_checked(
         pool: &PgPool,
@@ -1903,10 +1911,17 @@ impl AccountExposureRepo {
             }
         }
 
-        let coverage = if has_open_orders(&mut tx, &lock_scope, None).await? {
-            "incomplete"
+        let (cash_amount_usdc, coverage) = if has_open_orders(&mut tx, &lock_scope, None).await? {
+            let cash = SettledCash::behind_open_orders(
+                &mut tx,
+                canonical_account_id,
+                &lock_scope,
+                cash_amount_usdc,
+            )
+            .await?;
+            (cash, "incomplete")
         } else {
-            "complete"
+            (cash_amount_usdc, "complete")
         };
         let payload_str = format!(
             "{canonical_account_id}|{fin_rev}|{max_fill}|{collateral_asset}|{cash_amount_usdc}"
