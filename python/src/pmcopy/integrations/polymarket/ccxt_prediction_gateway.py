@@ -23,6 +23,7 @@ from decimal import Decimal, ROUND_DOWN
 from http import HTTPStatus
 from typing import Any, Iterable
 
+from pmcopy.config.addresses import is_protocol_v2
 from pmcopy.domain.execution import ExecutionMetadata
 from pmcopy.integrations.polymarket.ccxt_compat.capabilities import build_ccxt_health_payload
 from pmcopy.integrations.polymarket.ccxt_compat.precision import CcxtPrecisionError
@@ -230,6 +231,11 @@ class CcxtPredictionGateway(_CcxtMetadataAndReadMixin):
             return "canceled" if venue_status == "cancelled" else venue_status
         return _normalize_status(_first(raw, "status"))
 
+    def _choose_exchange(self, condition_id: str, token_id: str) -> None:
+        """Have orders for a Protocol V2 market signed for the exchange that settles them."""
+        if is_protocol_v2(condition_id, token_id):
+            self._exchange.protocol_v2_tokens.add(str(token_id))
+
     async def submit_limit_order(self, request: LimitOrderRequest) -> VenueSubmitResult:
         """Submit a validated limit order through CCXT Prediction."""
         if not request.condition_id:
@@ -238,6 +244,7 @@ class CcxtPredictionGateway(_CcxtMetadataAndReadMixin):
                 error="missing_condition_id",
                 non_retryable=True,
             )
+        self._choose_exchange(request.condition_id, request.token_id)
         side = _normalize_side(request.side)
         metadata = await self._execution_metadata(request.token_id, refresh=True)
         tick_size = await self._resolved_tick_size(request.token_id, metadata)
@@ -281,6 +288,7 @@ class CcxtPredictionGateway(_CcxtMetadataAndReadMixin):
                 error="missing_condition_id",
                 non_retryable=True,
             )
+        self._choose_exchange(request.condition_id, request.token_id)
         if request.price_limit is None:
             raise VenueInvalidOrderError("price_limit is required for marketable orders")
         side = _normalize_side(request.side)

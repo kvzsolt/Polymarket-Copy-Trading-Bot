@@ -771,7 +771,7 @@ async def test_default_mined_runtime_enforces_user_filtered_subscriptions() -> N
         assert len(mined) == 2
         expected = list(
             log_subscription_params_for_watched(
-                exchange_addresses=_EXCHANGES, watched_wallets=frozenset({_WATCHED})
+                watched_wallets=frozenset({_WATCHED})
             )
         )
         assert [m.kwargs["subscribe_params"] for m in mined] == expected

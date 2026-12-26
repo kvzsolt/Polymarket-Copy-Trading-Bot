@@ -14,7 +14,10 @@ from web3 import Web3
 from web3.contract import Contract
 
 from pmcopy.clients.network.rpc_fallback import FallbackWeb3Provider
-from pmcopy.config.addresses import POLYMARKET_CONDITIONAL_TOKENS_ADDRESS
+from pmcopy.config.addresses import (
+    POLYMARKET_CONDITIONAL_TOKENS_ADDRESS,
+    POLYMARKET_POSITION_MANAGER_ADDRESS,
+)
 
 _TOKEN_SCALE = Decimal("1000000")
 _BALANCE_OF_ABI = (
@@ -62,14 +65,21 @@ class HistoricalErc1155Contract(Protocol):
 class Web3HistoricalErc1155BalanceReader:
     """Read exact six-decimal outcome-token balances at historical blocks."""
 
-    def __init__(self, *, contract: HistoricalErc1155Contract | Contract) -> None:
-        """Bind a read-only ERC-1155 contract instance.
+    def __init__(
+        self,
+        *,
+        contract: HistoricalErc1155Contract | Contract,
+        position_manager: HistoricalErc1155Contract | Contract | None = None,
+    ) -> None:
+        """Bind read-only ERC-1155 contract instances.
 
         Args:
             contract: Web3-compatible Conditional Tokens contract.
+            position_manager: The contract that holds the shares of Protocol V2 markets.
         """
 
         self._contract = contract
+        self._position_manager = position_manager
 
     @classmethod
     def from_rpc_url(
@@ -107,17 +117,24 @@ class Web3HistoricalErc1155BalanceReader:
                 request_timeout_seconds=request_timeout_seconds,
             ).get_web3()
         )
-        contract = web3.eth.contract(
-            address=Web3.to_checksum_address(POLYMARKET_CONDITIONAL_TOKENS_ADDRESS),
-            abi=list(_BALANCE_OF_ABI),
+        contract, position_manager = (
+            web3.eth.contract(
+                address=Web3.to_checksum_address(address), abi=list(_BALANCE_OF_ABI)
+            )
+            for address in (
+                POLYMARKET_CONDITIONAL_TOKENS_ADDRESS,
+                POLYMARKET_POSITION_MANAGER_ADDRESS,
+            )
         )
-        return cls(contract=contract)
+        return cls(contract=contract, position_manager=position_manager)
 
     async def balance_at_block(
         self,
         leader_wallet: str,
         token_id: str,
         block_number: int,
+        *,
+        protocol_v2: bool = False,
     ) -> Decimal | None:
         """Return the leader's outcome-token balance at a historical block.
 
@@ -125,6 +142,7 @@ class Web3HistoricalErc1155BalanceReader:
             leader_wallet: Leader account or proxy-wallet address.
             token_id: Raw Polymarket outcome-token identifier.
             block_number: Polygon block whose end-state should be queried.
+            protocol_v2: Whether the token belongs to a Protocol V2 market.
 
         Returns:
             Exact human-readable shares, or ``None`` only when the contract
@@ -144,7 +162,10 @@ class Web3HistoricalErc1155BalanceReader:
         if numeric_token_id < 0:
             raise ValueError("token_id must be an unsigned integer")
         wallet = Web3.to_checksum_address(str(leader_wallet))
-        contract_call = self._contract.functions.balanceOf(wallet, numeric_token_id)
+        contract = self._position_manager if protocol_v2 else self._contract
+        if contract is None:
+            raise ValueError("no contract for the shares of Protocol V2 markets")
+        contract_call = contract.functions.balanceOf(wallet, numeric_token_id)
         raw_balance = await asyncio.to_thread(
             contract_call.call,
             block_identifier=block_number,

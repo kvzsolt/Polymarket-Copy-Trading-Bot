@@ -18,8 +18,6 @@ from typing import Any
 
 from pmcopy.config.addresses import (
     ALL_VERIFIED_EXCHANGE_ADDRESSES,
-    POLYMARKET_CTF_EXCHANGE_V2_ADDRESS,
-    POLYMARKET_NEG_RISK_EXCHANGE_V2_ADDRESS,
     verified_polymarket_exchange_addresses,
 )
 from pmcopy.domain.tracked_users import TrackedUserDirectory
@@ -56,10 +54,8 @@ class PendingTxConfig:
     confidence_required: DetectionConfidence = DetectionConfidence.PENDING_PROBABLE
 
 
-_DEFAULT_EXCHANGES = (
-    POLYMARKET_CTF_EXCHANGE_V2_ADDRESS.lower(),
-    POLYMARKET_NEG_RISK_EXCHANGE_V2_ADDRESS.lower(),
-)
+_DEFAULT_EXCHANGES = verified_polymarket_exchange_addresses()
+_MAX_EXCHANGES = len(ALL_VERIFIED_EXCHANGE_ADDRESSES)
 
 
 class PendingTxHashCache:
@@ -121,9 +117,10 @@ def _validate_exchange_to_addresses(
             "alchemy_pendingTransactions toAddress must be non-empty "
             "(unfiltered mempool subscriptions are forbidden)"
         )
-    if len(raw_list) > 4:
+    if len(raw_list) > _MAX_EXCHANGES:
         raise ValueError(
-            "alchemy_pendingTransactions toAddress accepts at most 4 verified Exchange addresses"
+            f"alchemy_pendingTransactions toAddress accepts at most {_MAX_EXCHANGES} verified "
+            "Exchange addresses"
         )
 
     deduped: list[str] = []
@@ -136,7 +133,7 @@ def _validate_exchange_to_addresses(
         if cleaned not in deduped:
             deduped.append(cleaned)
 
-    if not deduped or len(deduped) > 4:
+    if not deduped or len(deduped) > _MAX_EXCHANGES:
         raise ValueError(
             "alchemy_pendingTransactions toAddress must contain 1..4 verified Exchange addresses"
         )

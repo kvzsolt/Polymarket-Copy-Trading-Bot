@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Any, Callable
 
+from pmcopy.config.addresses import POLYMARKET_EXCHANGE_V3_ADDRESS
 from pmcopy.integrations.polymarket.ccxt_compat.credentials import extract_user_ws_credentials
 from pmcopy.integrations.polymarket.ccxt_compat.exceptions import (
     CcxtPredictionConfigurationError,
@@ -56,7 +57,36 @@ def _load_default_factory() -> tuple[Callable[[dict[str, Any]], Any], str | None
         raise CcxtPredictionUnavailable(
             "installed CCXT does not expose ccxt.prediction.polymarket; CCXT >= 4.5.73 is required"
         )
-    return factory, str(getattr(ccxt, "__version__", "") or "") or None
+    return _with_exchange_v3(factory), str(getattr(ccxt, "__version__", "") or "") or None
+
+
+def _with_exchange_v3(polymarket: Any) -> Any:
+    """Teach CCXT to sign orders for Protocol V2 markets.
+
+    Such an order has the same fields as any other; only the exchange that it is signed for and
+    the domain version differ (docs.polymarket.com/migrate/polymarket-v2/api-integrations).
+    """
+
+    class PolymarketWithExchangeV3(polymarket):  # type: ignore[misc]
+        def __init__(self, config: dict[str, Any] | None = None) -> None:
+            super().__init__(config or {})
+            self.protocol_v2_tokens: set[str] = set()
+
+        def sign_clob_order(
+            self,
+            message: dict[str, Any],
+            exchangeAddress: str,  # noqa: N803
+            domainVersion: str,  # noqa: N803
+            sigType: float,  # noqa: N803
+        ) -> str:
+            if str(message["tokenId"]) in self.protocol_v2_tokens:
+                exchangeAddress, domainVersion = POLYMARKET_EXCHANGE_V3_ADDRESS, "3"
+            signature: str = super().sign_clob_order(
+                message, exchangeAddress, domainVersion, sigType
+            )
+            return signature
+
+    return PolymarketWithExchangeV3
 
 
 def _first(mapping: Any, *keys: str) -> Any:

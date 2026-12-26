@@ -379,12 +379,12 @@ def _validate_detection_mode(cfg: AppConfig, errors: list[str]) -> None:
     exchanges = oc.resolved_exchange_addresses()
     if (
         not exchanges
-        or len(exchanges) > 4
+        or len(exchanges) > len(ALL_VERIFIED_EXCHANGE_ADDRESSES)
         or any(addr.lower() not in ALL_VERIFIED_EXCHANGE_ADDRESSES for addr in exchanges)
     ):
         errors.append(
-            "detection.onchain.active_exchange_addresses must be non-empty and contain at most "
-            "4 verified Polymarket Exchange addresses."
+            "detection.onchain.active_exchange_addresses must be non-empty and contain only "
+            "verified Polymarket Exchange addresses."
         )
 
     max_hourly_mb = Decimal(str(oc.max_hourly_ws_mb))

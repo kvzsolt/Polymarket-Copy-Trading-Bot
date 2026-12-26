@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from pmcopy.config.addresses import (
     POLYMARKET_CTF_EXCHANGE_V2_ADDRESS,
+    POLYMARKET_EXCHANGE_V3_ADDRESS,
     POLYMARKET_NEG_RISK_EXCHANGE_V2_ADDRESS,
 )
 from pmcopy.services.onchain_detection.order_filled_detector import (
@@ -30,11 +31,12 @@ def test_config_addresses_has_both_exchanges() -> None:
     )
 
 
-def test_onchain_constant_covers_both() -> None:
+def test_onchain_constant_covers_every_exchange() -> None:
     addresses = set(ONCHAIN_EXCHANGE_ADDRESSES)
     assert POLYMARKET_CTF_EXCHANGE_V2_ADDRESS.lower() in addresses
     assert POLYMARKET_NEG_RISK_EXCHANGE_V2_ADDRESS.lower() in addresses
-    assert len(addresses) == 2
+    assert POLYMARKET_EXCHANGE_V3_ADDRESS.lower() in addresses
+    assert len(addresses) == 3
 
 
 def test_log_subscription_covers_both() -> None:

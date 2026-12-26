@@ -51,6 +51,7 @@ class TestSlice1ConfigModesAndTrackedUsers:
         from pmcopy.config.addresses import (
             ALL_VERIFIED_EXCHANGE_ADDRESSES,
             POLYMARKET_CTF_EXCHANGE_V1_ADDRESS,
+            POLYMARKET_EXCHANGE_V3_ADDRESS,
             POLYMARKET_NEG_RISK_EXCHANGE_V1_ADDRESS,
             verified_polymarket_exchange_addresses,
         )
@@ -64,16 +65,18 @@ class TestSlice1ConfigModesAndTrackedUsers:
         assert v2_only == (
             POLYMARKET_CTF_EXCHANGE_V2_ADDRESS.lower(),
             POLYMARKET_NEG_RISK_EXCHANGE_V2_ADDRESS.lower(),
+            POLYMARKET_EXCHANGE_V3_ADDRESS.lower(),
         )
 
         v2_and_v1 = verified_polymarket_exchange_addresses(include_legacy_v1=True)
         assert v2_and_v1 == (
             POLYMARKET_CTF_EXCHANGE_V2_ADDRESS.lower(),
             POLYMARKET_NEG_RISK_EXCHANGE_V2_ADDRESS.lower(),
+            POLYMARKET_EXCHANGE_V3_ADDRESS.lower(),
             POLYMARKET_CTF_EXCHANGE_V1_ADDRESS.lower(),
             POLYMARKET_NEG_RISK_EXCHANGE_V1_ADDRESS.lower(),
         )
-        assert len(ALL_VERIFIED_EXCHANGE_ADDRESSES) == 4
+        assert len(ALL_VERIFIED_EXCHANGE_ADDRESSES) == 5
 
     def test_tracked_user_directory_normalizes_eoa_and_proxy_addresses(self) -> None:
         from pmcopy.domain.tracked_users import TrackedTraderAddresses, TrackedUserDirectory
@@ -875,8 +878,8 @@ class TestSlice5MempoolSafetyAndFastHexPrefilter:
         assert "fromAddress" not in sub[1]
 
         v1_and_v2 = verified_polymarket_exchange_addresses(include_legacy_v1=True)
-        sub4 = build_exchange_pending_subscription_params(v1_and_v2)
-        assert len(sub4[1]["toAddress"]) == 4
+        every = build_exchange_pending_subscription_params(v1_and_v2)
+        assert len(every[1]["toAddress"]) == 5
 
         # Refuse empty toAddress (prevents full Polygon mempool billing disaster!)
         with pytest.raises(ValueError, match="non-empty"):
@@ -886,8 +889,8 @@ class TestSlice5MempoolSafetyAndFastHexPrefilter:
         with pytest.raises(ValueError, match="unverified"):
             build_exchange_pending_subscription_params(("0x" + "ee" * 20,))
 
-        # Refuse > 4 addresses even if duplicated/padded
-        with pytest.raises(ValueError, match="at most 4"):
+        # Refuse > 5 addresses even if duplicated/padded
+        with pytest.raises(ValueError, match="at most 5"):
             build_exchange_pending_subscription_params((*v1_and_v2, "0x" + "ab" * 20))
 
         # Direct user pending tx tracking is OFF by default, chunked <= 1,000 when explicitly ON

@@ -472,17 +472,11 @@ def _confirmed_source_builder(
         contracts.
     """
 
-    from pmcopy.config.addresses import (
-        POLYMARKET_CTF_EXCHANGE_V2_ADDRESS,
-        POLYMARKET_NEG_RISK_EXCHANGE_V2_ADDRESS,
-    )
+    from pmcopy.config.addresses import verified_polymarket_exchange_addresses
     from pmcopy.orchestrators.detection.detection_source_factory import ConfirmedSourceBuilder
 
     return ConfirmedSourceBuilder(
-        exchange_addresses=(
-            POLYMARKET_CTF_EXCHANGE_V2_ADDRESS,
-            POLYMARKET_NEG_RISK_EXCHANGE_V2_ADDRESS,
-        ),
+        exchange_addresses=verified_polymarket_exchange_addresses(),
         state_store_provider=state_store_provider,
         block_timestamp_reader_factory=block_timestamp_reader_factory,
     )
@@ -551,10 +545,7 @@ def _build_detection_source_factory(
     """
 
     from pmcopy.clients.ws.onchain_ws import OnchainWebSocket
-    from pmcopy.config.addresses import (
-        POLYMARKET_CTF_EXCHANGE_V2_ADDRESS,
-        POLYMARKET_NEG_RISK_EXCHANGE_V2_ADDRESS,
-    )
+    from pmcopy.config.addresses import verified_polymarket_exchange_addresses
     from pmcopy.orchestrators.detection.detection_source_factory import (
         DetectionSourceFactory,
         LogsOnlyConfirmedSourceBuilder,
@@ -579,10 +570,7 @@ def _build_detection_source_factory(
                 websocket_factory=websocket_factory or OnchainWebSocket,
             ),
             LogsOnlyConfirmedSourceBuilder(
-                exchange_addresses=(
-                    POLYMARKET_CTF_EXCHANGE_V2_ADDRESS,
-                    POLYMARKET_NEG_RISK_EXCHANGE_V2_ADDRESS,
-                ),
+                exchange_addresses=verified_polymarket_exchange_addresses(),
                 condition_id_resolver=_build_onchain_condition_id_resolver(),
                 websocket_factory=websocket_factory or OnchainWebSocket,
                 block_timestamp_reader_factory=block_time_factory,

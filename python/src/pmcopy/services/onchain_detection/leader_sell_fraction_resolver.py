@@ -16,6 +16,7 @@ from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 from typing import Protocol, TypeVar
 
+from pmcopy.config.addresses import POLYMARKET_EXCHANGE_V3_ADDRESS
 from pmcopy.services.onchain_detection.trade_detection_models import OnchainTradeSignal
 from pmcopy.services.onchain_detection.leader_sell_scope_guard import (
     LeaderSellBuyScopeGuard,
@@ -44,6 +45,8 @@ class HistoricalLeaderBalanceReader(Protocol):
         leader_wallet: str,
         token_id: str,
         block_number: int,
+        *,
+        protocol_v2: bool = False,
     ) -> Decimal | None:
         """Return the exact token balance at the end of ``block_number``."""
 
@@ -311,6 +314,7 @@ class LeaderSellFractionResolver:
                     holder_wallet,
                     signal.token_id,
                     block_number - 1,
+                    protocol_v2=signal.exchange.lower() == POLYMARKET_EXCHANGE_V3_ADDRESS.lower(),
                 ),
                 timeout_seconds=self._source_timeout_seconds,
             )

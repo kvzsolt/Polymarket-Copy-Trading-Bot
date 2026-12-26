@@ -108,8 +108,10 @@ class GammaConditionIdResolver:
         token_ids = _parse_clob_token_ids(
             market.get("clobTokenIds") or market.get("clob_token_ids") or market.get("tokens")
         )
-        if not token_ids:
-            token_ids = [token]
+        # Protocol V2 markets trade their ``positionIds``; the field above holds other ids there.
+        token_ids.extend(_parse_clob_token_ids(market.get("positionIds")))
+        if token not in token_ids:
+            token_ids.append(token)
         for market_token in token_ids:
             key = str(market_token)
             self._condition_by_token[key] = condition_id

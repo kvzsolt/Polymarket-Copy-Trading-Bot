@@ -8,6 +8,7 @@ from eth_utils import keccak
 
 from pmcopy.config.addresses import (
     POLYMARKET_CTF_EXCHANGE_V2_ADDRESS,
+    POLYMARKET_EXCHANGE_V3_ADDRESS,
     POLYMARKET_NEG_RISK_EXCHANGE_V2_ADDRESS,
 )
 from pmcopy.services.onchain_detection.order_filled_detector import (
@@ -101,10 +102,11 @@ def test_both_exchange_addresses_in_subscription() -> None:
         assert filter_obj["topics"][0] == ["0x" + ORDER_FILLED_TOPIC0.hex()]
 
 
-def test_onchain_exchange_addresses_covers_both() -> None:
+def test_onchain_exchange_addresses_covers_every_exchange() -> None:
     assert set(ONCHAIN_EXCHANGE_ADDRESSES) == {
         POLYMARKET_CTF_EXCHANGE_V2_ADDRESS.lower(),
         POLYMARKET_NEG_RISK_EXCHANGE_V2_ADDRESS.lower(),
+        POLYMARKET_EXCHANGE_V3_ADDRESS.lower(),
     }
 
 

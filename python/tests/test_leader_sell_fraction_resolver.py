@@ -38,6 +38,8 @@ class _HistoricalBalanceReader:
         leader_wallet: str,
         token_id: str,
         block_number: int,
+        *,
+        protocol_v2: bool = False,
     ) -> Decimal | None:
         """Return the next configured balance for the requested block."""
 

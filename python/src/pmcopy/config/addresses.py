@@ -30,6 +30,13 @@ POLYMARKET_CTF_EXCHANGE_V2_ADDRESS = "0xE111180000d2663C0091e4f400237545B87B996B
 # docs.polymarket.com/resources/contracts (Neg Risk CTF Exchange).
 POLYMARKET_NEG_RISK_EXCHANGE_V2_ADDRESS = "0xe2222d279d744050d28e00520010520000310F59"
 
+# Exchange of Polymarket's Protocol V2 markets ("ExchangeV3"), verified against the same page. It
+# emits the same OrderFilled event and takes the same orders, signed for domain version "3".
+POLYMARKET_EXCHANGE_V3_ADDRESS = "0xe3333700cA9d93003F00f0F71f8515005F6c00Aa"
+
+# Holds the outcome shares of Protocol V2 markets, as Conditional Tokens does for the others.
+POLYMARKET_POSITION_MANAGER_ADDRESS = "0x006F54F7f9A22e0000CC2AB60031000000ae9fEF"
+
 # Legacy Polymarket CTF Exchange (V1). Excluded by default unless
 # PMCOPY__INCLUDE_LEGACY_V1_EXCHANGES=true so we do not pay for legacy traffic.
 POLYMARKET_CTF_EXCHANGE_V1_ADDRESS = "0x4bFb41d5B3570DeFd03C39a9A4D8dE6Bd8B8982E"
@@ -43,10 +50,23 @@ ALL_VERIFIED_EXCHANGE_ADDRESSES: frozenset[str] = frozenset(
     {
         POLYMARKET_CTF_EXCHANGE_V2_ADDRESS.lower(),
         POLYMARKET_NEG_RISK_EXCHANGE_V2_ADDRESS.lower(),
+        POLYMARKET_EXCHANGE_V3_ADDRESS.lower(),
         POLYMARKET_CTF_EXCHANGE_V1_ADDRESS.lower(),
         POLYMARKET_NEG_RISK_EXCHANGE_V1_ADDRESS.lower(),
     }
 )
+
+
+def is_protocol_v2(condition_id: str, token_id: str) -> bool:
+    """Return whether an outcome belongs to a Protocol V2 market.
+
+    Its token id is the condition id with the outcome in the last byte. In the other markets both
+    are independent hashes, so sharing the first 31 bytes tells them apart.
+    """
+    try:
+        return int(condition_id, 16) >> 8 == int(token_id) >> 8
+    except ValueError:
+        return False
 
 
 def verified_polymarket_exchange_addresses(*, include_legacy_v1: bool = False) -> tuple[str, ...]:
@@ -55,12 +75,14 @@ def verified_polymarket_exchange_addresses(*, include_legacy_v1: bool = False) -
         return (
             POLYMARKET_CTF_EXCHANGE_V2_ADDRESS.lower(),
             POLYMARKET_NEG_RISK_EXCHANGE_V2_ADDRESS.lower(),
+            POLYMARKET_EXCHANGE_V3_ADDRESS.lower(),
             POLYMARKET_CTF_EXCHANGE_V1_ADDRESS.lower(),
             POLYMARKET_NEG_RISK_EXCHANGE_V1_ADDRESS.lower(),
         )
     return (
         POLYMARKET_CTF_EXCHANGE_V2_ADDRESS.lower(),
         POLYMARKET_NEG_RISK_EXCHANGE_V2_ADDRESS.lower(),
+        POLYMARKET_EXCHANGE_V3_ADDRESS.lower(),
     )
 
 
@@ -71,7 +93,10 @@ __all__ = [
     "POLYMARKET_CTF_EXCHANGE_V1_ADDRESS",
     "POLYMARKET_CTF_EXCHANGE_V2_ADDRESS",
     "POLYMARKET_NEG_RISK_EXCHANGE_V1_ADDRESS",
+    "POLYMARKET_EXCHANGE_V3_ADDRESS",
     "POLYMARKET_NEG_RISK_EXCHANGE_V2_ADDRESS",
+    "POLYMARKET_POSITION_MANAGER_ADDRESS",
+    "is_protocol_v2",
     "POLYMARKET_CONDITIONAL_TOKENS_ADDRESS",
     "verified_polymarket_exchange_addresses",
 ]

@@ -45,8 +45,6 @@ from eth_utils.crypto import keccak
 
 from pmcopy.config.addresses import (
     ALL_VERIFIED_EXCHANGE_ADDRESSES,
-    POLYMARKET_CTF_EXCHANGE_V2_ADDRESS,
-    POLYMARKET_NEG_RISK_EXCHANGE_V2_ADDRESS,
     verified_polymarket_exchange_addresses,
 )
 from pmcopy.domain.tracked_users import TrackedUserDirectory
@@ -78,10 +76,7 @@ _ORDER_FILLED_V1_DATA_WORDS = 5
 _ORDER_FILLED_V1_DATA_BYTES = _ORDER_FILLED_V1_DATA_WORDS * 32
 
 # Default active V2 Exchange addresses.
-ONCHAIN_EXCHANGE_ADDRESSES: tuple[str, ...] = (
-    POLYMARKET_CTF_EXCHANGE_V2_ADDRESS.lower(),
-    POLYMARKET_NEG_RISK_EXCHANGE_V2_ADDRESS.lower(),
-)
+ONCHAIN_EXCHANGE_ADDRESSES: tuple[str, ...] = verified_polymarket_exchange_addresses()
 
 
 def _hexstr_to_addr(value: str) -> str:
@@ -471,8 +466,8 @@ def build_user_filtered_log_subscriptions(
             raise ValueError(f"unverified exchange address in logs filter: {raw_addr!r}")
         if cleaned not in normalized_exchanges:
             normalized_exchanges.append(cleaned)
-    if not normalized_exchanges or len(normalized_exchanges) > 4:
-        raise ValueError("logs filter requires 1..4 verified Polymarket Exchange addresses")
+    if not normalized_exchanges or len(normalized_exchanges) > len(ALL_VERIFIED_EXCHANGE_ADDRESSES):
+        raise ValueError("logs filter requires verified Polymarket Exchange addresses")
 
     topics_set = {
         _address_to_topic(entry) for entry in (padded_user_topics or ()) if str(entry or "").strip()
