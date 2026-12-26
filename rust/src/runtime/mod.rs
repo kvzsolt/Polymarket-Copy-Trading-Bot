@@ -1555,8 +1555,8 @@ enum CopyStep {
     Done,
     /// An earlier order in the same outcome has no final result yet.
     Busy,
-    /// Nobody quotes a price for this outcome just now.
-    NoPrice,
+    /// Polymarket does not name the market, or nobody quotes a price, just now.
+    Unavailable,
 }
 
 /// The share of one task in a leader trade that could not be decided yet.
@@ -1579,8 +1579,8 @@ impl WaitingCopy {
     }
 }
 
-/// Pause before a waiting copy is tried again. It doubles while the outcome has no price, because
-/// each of these tries asks the exchange.
+/// Pause before a waiting copy is tried again. It doubles while the market or its price is unknown,
+/// because each of these tries asks Polymarket.
 const WAITING_RETRY: Duration = Duration::from_millis(500);
 const WAITING_RETRY_MAX: Duration = Duration::from_secs(30);
 /// After this long a waiting copy is given up and reported.
@@ -1623,8 +1623,12 @@ async fn run_copy_execution_worker(
         // One at a time, so that a new trade never waits for more than one of them.
         if let Some(at) = next_waiting(&waiting)
             && waiting[at].next_try <= Instant::now()
-            && let Some(copy) = waiting.remove(at)
+            && let Some(mut copy) = waiting.remove(at)
         {
+            if copy.enriched.condition_id.is_empty() {
+                let task = std::slice::from_ref(&copy.task);
+                copy.enriched = Arc::new(enrich(&ctx, &copy.signal, task).await);
+            }
             run_copy(&ctx, copy, &mut waiting, at).await;
         }
     }
@@ -1696,20 +1700,7 @@ async fn copies_of_signal(
     }
 
     // enrich market metadata & leader cash/positions once per leader signal off the WS loop!
-    let cid_opt = Some(signal.condition_id.as_str()).filter(|cid| !cid.trim().is_empty());
-    let enriched = ctx
-        .event_enricher
-        .enrich_for_tasks(
-            &leader_hex,
-            &signal.token_id,
-            cid_opt,
-            signal.side,
-            &matched_tasks,
-            Utc::now(),
-            false,
-            false,
-        )
-        .await;
+    let enriched = enrich(ctx, &signal, &matched_tasks).await;
 
     // The markets of these fills are kept subscribed, so only settled fills count.
     if !signal.provisional {
@@ -1740,6 +1731,27 @@ async fn copies_of_signal(
     copies
 }
 
+/// Look up the market of a leader trade, and what the sizing of `tasks` needs of the leader.
+async fn enrich(
+    ctx: &CopySignalWorkerContext,
+    signal: &OrderFilledSignal,
+    tasks: &[CopyTask],
+) -> EnrichedEventFields {
+    let condition_id = Some(signal.condition_id.as_str()).filter(|cid| !cid.trim().is_empty());
+    ctx.event_enricher
+        .enrich_for_tasks(
+            &signal.leader_wallet.to_lower_hex(),
+            &signal.token_id,
+            condition_id,
+            signal.side,
+            tasks,
+            Utc::now(),
+            false,
+            false,
+        )
+        .await
+}
+
 /// Until here a restart sends the signal again; the order intent keeps that harmless.
 fn acknowledge(ctx: &CopySignalWorkerContext, signal: &OrderFilledSignal) {
     if let Err(error) = ctx.detection_state.lock().mark_delivered(signal) {
@@ -1766,19 +1778,19 @@ async fn run_copy(
     let failure = match step {
         Ok(CopyStep::Done) => None,
         // The database was away. An order that did leave is recognized by its intent.
-        Ok(CopyStep::Busy | CopyStep::NoPrice) | Err(BotError::Storage(_))
+        Ok(CopyStep::Busy | CopyStep::Unavailable) | Err(BotError::Storage(_))
             if copy.since.elapsed() < WAITING_LIMIT =>
         {
             copy.next_try = Instant::now() + copy.pause;
             copy.pause = match step {
-                Ok(CopyStep::NoPrice) => (copy.pause * 2).min(WAITING_RETRY_MAX),
+                Ok(CopyStep::Unavailable) => (copy.pause * 2).min(WAITING_RETRY_MAX),
                 _ => WAITING_RETRY,
             };
             waiting.insert(at, copy);
             return;
         }
         Ok(CopyStep::Busy) => Some("an earlier order has no result".to_owned()),
-        Ok(CopyStep::NoPrice) => Some("nobody quotes a price".to_owned()),
+        Ok(CopyStep::Unavailable) => Some("the market or its price is unknown".to_owned()),
         Err(error) => Some(error.to_string()),
     };
     if let Some(error) = failure {
@@ -1945,34 +1957,6 @@ async fn evaluate_and_execute_for_task(
         );
         return Ok(CopyStep::Done);
     }
-    let effective_cid = if !enriched.condition_id.trim().is_empty() {
-        enriched.condition_id.clone()
-    } else if !signal.condition_id.trim().is_empty() {
-        signal.condition_id.clone()
-    } else {
-        String::new()
-    };
-    let cid_hint = Some(effective_cid.clone()).filter(|cid| !cid.is_empty());
-    let cid_hint = cid_hint.as_deref();
-
-    // If condition_id still could not be resolved from either log or Gamma metadata, fail closed in live mode!
-    let resolved_cid = if !effective_cid.is_empty() {
-        effective_cid
-    } else if !ctx.is_live {
-        format!("cond:{}", signal.token_id)
-    } else {
-        ctx.telemetry.emit(
-            TelemetryEventType::TradeSkip,
-            "enrichment",
-            json!({
-                "task_id": task.task_id,
-                "token_id": signal.token_id,
-                "reason": "condition_id_unavailable",
-            }),
-        );
-        return Ok(CopyStep::Done);
-    };
-
     let is_buy = signal.side == OrderSide::Buy;
     // A late exit is better than none, a late entry follows a price that is gone.
     let oldest_buy = ctx.cfg.u64_at(&["execution", "max_buy_delay_seconds"], 120);
@@ -1986,6 +1970,10 @@ async fn evaluate_and_execute_for_task(
         );
         return Ok(CopyStep::Done);
     }
+    let resolved_cid = enriched.condition_id.clone();
+    if resolved_cid.is_empty() {
+        return Ok(CopyStep::Unavailable);
+    }
     let scope = PositionScope {
         user_id: follower_user.clone(),
         condition_id: resolved_cid.clone(),
@@ -1997,12 +1985,12 @@ async fn evaluate_and_execute_for_task(
 
     let quote_snap = ctx
         .market_service
-        .get_or_fallback_executable_quote(&signal.token_id, cid_hint)
+        .get_or_fallback_executable_quote(&signal.token_id, Some(&resolved_cid))
         .await
         .ok();
     let tick_snap = ctx
         .market_service
-        .get_or_hydrate_tick(&signal.token_id, cid_hint.unwrap_or(""))
+        .get_or_hydrate_tick(&signal.token_id, &resolved_cid)
         .await
         .ok();
 
@@ -2431,9 +2419,9 @@ async fn evaluate_and_execute_for_task(
         Err(err @ BotError::Storage(_)) => return Err(err),
         // A price is missing for a moment. Nothing was sent, so the copy is tried again; a buy
         // until it is too old.
-        Err(BotError::TickSizeUnavailable(_)) => return Ok(CopyStep::NoPrice),
+        Err(BotError::TickSizeUnavailable(_)) => return Ok(CopyStep::Unavailable),
         Err(BotError::Risk(reason)) if is_missing_price(&reason) => {
-            return Ok(CopyStep::NoPrice);
+            return Ok(CopyStep::Unavailable);
         }
         Err(err) => {
             tracing::warn!(task_id = %task.task_id, error = %err, "leader trade not copied");

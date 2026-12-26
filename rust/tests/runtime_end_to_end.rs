@@ -1203,6 +1203,8 @@ struct FakeVenue {
     refreshed: std::sync::Mutex<std::collections::BTreeSet<(String, String)>>,
     /// Fee schedules cannot be read before this moment; the first order starts the outage.
     fee_outage: std::sync::Mutex<Option<std::time::Instant>>,
+    /// The market catalogue does not answer.
+    catalogue_outage: std::sync::Mutex<bool>,
     /// Key that must have signed every order.
     owner: EvmAddress,
     /// Collateral of the wallet in micro units.
@@ -1223,6 +1225,7 @@ impl FakeVenue {
             changed: tokio::sync::broadcast::channel(64).0,
             refreshed: std::sync::Mutex::default(),
             fee_outage: std::sync::Mutex::default(),
+            catalogue_outage: std::sync::Mutex::default(),
             owner,
             collateral_micro: 200_000_000,
         }
@@ -1444,6 +1447,9 @@ impl FakeVenue {
                     .collect()
             }
             ("GET", "/markets") => json!([]),
+            ("GET", "/markets/keyset") if *self.catalogue_outage.lock().expect("outage") => {
+                return (AxumStatusCode::SERVICE_UNAVAILABLE, axum::Json(json!({})));
+            }
             // A flag, not a rate: 1000 only says that the market charges fees.
             ("GET", "/fee-rate") => json!({"base_fee": 1000}),
             ("GET", path)
@@ -1488,8 +1494,14 @@ impl FakeVenue {
                 json!({"balance": self.collateral_micro.to_string(), "allowances": {}})
             }
             ("GET", "/markets/keyset") => {
-                let condition = query.get("condition_ids").cloned().unwrap_or_default();
-                let token = Self::token_of(&condition);
+                let (condition, token) = match query.get("clob_token_ids") {
+                    Some(token) => (Self::condition_of(token), token.clone()),
+                    None => {
+                        let condition = query.get("condition_ids").cloned().unwrap_or_default();
+                        let token = Self::token_of(&condition);
+                        (condition, token)
+                    }
+                };
                 let v2 = token == V2_TOKEN;
                 json!({"markets": [{
                     "id": "1",
@@ -2396,6 +2408,29 @@ async fn copies_without_a_seller_do_not_delay_the_others() {
     let waited = sent.elapsed();
     assert!(waited < Duration::from_secs(3), "copied after {waited:?}");
     bot.engine.shutdown().await.expect("shutdown");
+}
+
+/// The chain does not name the market of a trade. While the catalogue is away, the copy waits
+/// for it instead of getting lost or being booked under a made-up market.
+#[tokio::test]
+async fn a_trade_waits_until_its_market_is_known() {
+    for mode in ["paper", "live"] {
+        let bot = Bot::start(mode, |trader| trader).await;
+        let unnamed = |token, tx| OnchainTradeSignal {
+            condition_id: String::new(),
+            ..live_trade(token, tx, OrderSide::Buy)
+        };
+        *bot.venue.catalogue_outage.lock().expect("outage") = true;
+        bot.send(unnamed(MARKET, "a1")).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let orders = bot.value("SELECT COUNT(*)::text FROM orders").await;
+        assert_eq!(orders, "0", "{mode}: market unknown");
+        *bot.venue.catalogue_outage.lock().expect("outage") = false;
+        bot.wait_for(FILLS, "1", mode).await;
+        bot.send(unnamed(OTHER_MARKET, "a2")).await;
+        bot.wait_for(FILLS, "2", mode).await;
+        bot.engine.shutdown().await.expect("shutdown");
+    }
 }
 
 /// Shares the user bought by hand are not the bot's to sell, and neither an old trade nor one
