@@ -44,7 +44,7 @@ url = { version = "2.5", features = ["serde"] }
 # EVM primitives & cryptography
 alloy-primitives = { version = "1.7", features = ["serde"] }
 alloy-sol-types = "1.7"
-k256 = { version = "0.13", features = ["ecdsa", "std", "precomputed-tables"] }
+k256 = { version = "0.14", features = ["ecdsa", "std", "precomputed-tables"] }
 sha2 = "0.10"
 sha3 = "0.10"
 hmac = "0.12"
@@ -73,7 +73,7 @@ sqlx = { version = "0.9", default-features = false, features = [
     "json",
     "macros",
 ] }
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.42", features = ["bundled"] }
 
 # Serialization, compression, concurrency, CLI & observability
 serde = { version = "1.0", features = ["derive"] }
@@ -82,7 +82,7 @@ noyalib = "0.0.64"
 dashmap = "6.1"
 parking_lot = "0.12"
 ahash = "0.8"
-lru = "0.16"
+lru = "0.19"
 clap = { version = "4.5", features = ["derive", "env"] }
 uuid = { version = "1.18", features = ["v4", "v5", "serde"] }
 thiserror = "2.0"

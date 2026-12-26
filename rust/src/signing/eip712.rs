@@ -327,7 +327,7 @@ pub fn recover_eoa_from_digest(
 
 #[inline]
 pub fn verifying_key_to_address(vk: &VerifyingKey) -> EvmAddress {
-    let encoded = vk.to_encoded_point(false);
+    let encoded = vk.to_sec1_point(false);
     let pubkey_bytes = &encoded.as_bytes()[1..]; // strip 0x04 uncompressed prefix (64 bytes remain)
     let hash = keccak256(pubkey_bytes);
     let mut addr = [0u8; 20];
@@ -372,10 +372,7 @@ impl LocalEoaSigner {
 
     /// Sign a 32-byte EIP-712 digest and return canonical 65-byte `(r, s, v in {27, 28})` bytes.
     pub fn sign_digest_65(&self, digest: &[u8; 32]) -> Result<[u8; 65], BotError> {
-        let (sig, recid) = self
-            .signing_key
-            .sign_prehash_recoverable(digest)
-            .map_err(|_| BotError::Signer("ecdsa_sign_failed".to_owned()))?;
+        let (sig, recid) = self.signing_key.sign_prehash_recoverable(digest);
         let mut out = [0u8; 65];
         out[0..64].copy_from_slice(&sig.to_bytes());
         out[64] = recid.to_byte() + 27;
