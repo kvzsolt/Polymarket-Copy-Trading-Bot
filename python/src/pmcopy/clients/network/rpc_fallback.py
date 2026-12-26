@@ -25,7 +25,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from web3 import Web3
+from web3 import HTTPProvider, Web3
 from web3.providers.base import JSONBaseProvider
 from web3.types import RPCResponse
 
@@ -70,7 +70,7 @@ class _FailoverHTTPProvider(JSONBaseProvider):
         self._request_timeout_seconds = float(request_timeout_seconds)
         request_kwargs = {"timeout": self._request_timeout_seconds}
         self._primary = Web3.HTTPProvider(primary_url, request_kwargs=request_kwargs)
-        self._fallback: Web3.HTTPProvider | None = None
+        self._fallback: HTTPProvider | None = None
         if fallback_url and fallback_url.strip() and fallback_url.strip() != primary_url:
             self._fallback = Web3.HTTPProvider(
                 fallback_url.strip(),

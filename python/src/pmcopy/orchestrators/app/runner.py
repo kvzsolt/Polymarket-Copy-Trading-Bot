@@ -93,7 +93,6 @@ async def _run_application(
     client_registry: list[Any],
     *,
     startup_policy: TraderStartupPolicy | None = None,
-    evidence_runtime: Any | None = None,
     copier: str | None = None,
 ) -> int:
     """Run one fully composed application under a leader startup policy."""
@@ -155,51 +154,6 @@ async def _run_application(
         )
         return 1
     client_registry.append(provider_runtime)
-
-    from pmcopy.orchestrators.evidence.evidence_runtime import EvidenceRuntime
-    from pmcopy.domain.evidence import EvidenceError
-
-    # ``evidence.enabled`` is the operator's only opt-out. It defaults to true in
-    # ``EvidenceConfig``, so a deployment that never sets it still fails closed on
-    # a missing private credential. Turning it off only disables durable capture
-    # and remote publication: native-owner detection still composes and
-    # dispatches, discarding raw observations instead of pausing. Pending
-    # evaluation genuinely needs a durable sink and fails closed in ``compose``.
-    evidence_settings = startup_config.evidence
-    if evidence_runtime is None and not evidence_settings.enabled:
-        if evidence_settings.history_journal_path is not None:
-            print_error(
-                "Durable evidence is disabled while evidence.history_journal_path is "
-                "configured. Enable evidence, or unset history_journal_path."
-            )
-            return 1
-    else:
-        try:
-            if evidence_runtime is None:
-                evidence_runtime = EvidenceRuntime.from_config(startup_config)
-            client_registry.append(evidence_runtime)
-            await evidence_runtime.start()
-        except (EvidenceError, OSError):
-            print_error(
-                "Durable local evidence storage and private receiver configuration are required."
-            )
-            return 1
-
-    import sqlite3
-
-    from pmcopy.orchestrators.evidence.history_evidence_drain_runtime import HistoryEvidenceDrainRuntime
-
-    if evidence_runtime is not None:
-        try:
-            history_drain = HistoryEvidenceDrainRuntime.from_config(
-                startup_config.evidence, evidence_runtime
-            )
-            if history_drain is not None:
-                client_registry.append(history_drain)
-                await history_drain.start()
-        except (ValueError, OSError, sqlite3.Error):
-            print_error("The configured historical evidence journal could not be opened safely.")
-            return 1
 
     from pmcopy.bot_cli.commands.doctor import run_doctor_checks
 
@@ -442,30 +396,6 @@ async def _run_application(
     # NameError on the subsequent `build_user_state(..., _pool, ...)`
     # reference.
     _pool = await get_pool()
-    from pmcopy.adapters.time.clock import SystemReceiptClock
-    from pmcopy.orchestrators.evidence.evidence_drain_runtime import EvidenceDrainRuntime
-    from pmcopy.storage.postgres.evidence_drain import PostgresEvidenceDrain
-    from pmcopy.storage.postgres.fill_evidence_projection import PostgresFillEvidenceProjection
-
-    evidence_projection = PostgresFillEvidenceProjection(
-        clock=SystemReceiptClock(),
-        execution_mode=application.config.execution.trading_mode,
-    )
-    # The database-to-spool drain has nothing to append to without a local
-    # evidence owner, so it is composed only alongside one. Composing it against
-    # a missing sink would leave a worker retrying forever instead of reporting
-    # an honest absence.
-    evidence_drain = None
-    if evidence_runtime is not None:
-        evidence_drain = EvidenceDrainRuntime(
-            PostgresEvidenceDrain(_pool, evidence_runtime, batch_size=25)
-        )
-        client_registry.append(evidence_drain)
-        # Final-review fix: the worker itself starts only AFTER every
-        # account lease is acquired below. The drain reads the shared
-        # database outbox; a doomed second process (lease refused) must
-        # never drain it. The registry entry stays here so shutdown closes
-        # the drain on every path (aclose is a no-op when never started).
     from pmcopy.services.onchain_detection.leader_sell_scope_guard import LeaderSellScopeGuard
     from pmcopy.storage.postgres.leader_sell_scope_repo import LeaderSellSafetyScopeRepo
 
@@ -518,15 +448,8 @@ async def _run_application(
         len(runtime_users),
         mode,
     )
-    # Leases held — now the shared-outbox drain worker may start (see the
-    # composition note above: composition precedes the lease loop, the
-    # worker start deliberately does not).
-    if evidence_drain is not None:
-        await evidence_drain.start()
-
     # Follow-up fix: the retention purge is a shared-database WRITE, so it
-    # runs only AFTER every account lease is acquired (mirroring the drain
-    # ordering above): a doomed second process (lease refused) must never
+    # runs only AFTER every account lease is acquired: a doomed second process (lease refused) must never
     # delete rows from the shared database. Skipping the purge on the
     # refused path needs no cleanup — stale rows simply survive until the
     # next lease-holding start.
@@ -569,7 +492,6 @@ async def _run_application(
             telemetry=telemetry_emitters,
             copy_admission=auto_traders,
             provider_runtime=provider_runtime,
-            evidence_projection=evidence_projection,
             venue_circuit_breaker=venue_circuit_breaker,
         )
 
@@ -888,7 +810,6 @@ async def _run_application(
             quote_sink=v1_runtime.quote_sink if v1_runtime is not None else None,
             telemetry=telemetry_emitters.wss,
             latency=telemetry_emitters.latency,
-            evidence_runtime=evidence_runtime,
             runtimes_out=market_data_runtimes,
         )
         logger.info(
@@ -1335,7 +1256,6 @@ async def _run_application(
             onchain_runtime=onchain_runtime,
             pending_copy_tracker=pending_copy_tracker,
             v1_runtime=v1_runtime,
-            evidence_drain=evidence_drain,
             account_lease_manager=account_lease_manager,
         )
 

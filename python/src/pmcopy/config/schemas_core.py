@@ -11,7 +11,6 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, model_validator
 
-from pmcopy.config.native_detection import NativeDetectionConfig
 from pmcopy.config.trader_config import TraderConfig, TraderTaskConfig
 from pmcopy.config.v1_runtime import CopyTasksRuntimeConfig
 from pmcopy.domain.detection import DetectionMode
@@ -157,7 +156,6 @@ class DetectionConfig:
     trade_queue_max_batches: int = 64
     mode: str = "on_chain_logs_only"
     onchain: "OnchainDetectionConfig" = field(default_factory=lambda: OnchainDetectionConfig())
-    native: NativeDetectionConfig = field(default_factory=NativeDetectionConfig)
 
     def __post_init__(self) -> None:
         normalized = str(self.mode or "").strip().lower()

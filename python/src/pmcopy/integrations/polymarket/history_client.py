@@ -22,7 +22,7 @@ def parse_history_page(payload: object, *row_keys: str) -> HistoryPage:
     if not isinstance(payload, dict):
         return HistoryPage(rows=[])
 
-    rows = next(
+    rows: list[Any] = next(
         (payload[key] for key in row_keys if isinstance(payload.get(key), list)),
         [],
     )

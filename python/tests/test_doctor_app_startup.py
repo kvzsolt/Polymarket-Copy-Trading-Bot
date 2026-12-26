@@ -9,7 +9,6 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from pmcopy.config.evidence import EvidenceConfig
 
 
 _APP_PY = Path(__file__).resolve().parents[1] / "src" / "pmcopy" / "orchestrators" / "app" / "runner.py"
@@ -21,10 +20,6 @@ def admitted_provider(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     runtime = SimpleNamespace(close=Mock())
     monkeypatch.setattr(
         "pmcopy.orchestrators.bootstrap.provider_runtime.ProviderRuntime.from_config", lambda _config: runtime
-    )
-    evidence = SimpleNamespace(start=AsyncMock(), aclose=AsyncMock())
-    monkeypatch.setattr(
-        "pmcopy.orchestrators.evidence.evidence_runtime.EvidenceRuntime.from_config", lambda _config: evidence
     )
     return runtime
 
@@ -96,7 +91,6 @@ async def test_live_doctor_runs_before_build_app(
 
     events: list[str] = []
     fake_config = SimpleNamespace(
-        evidence=EvidenceConfig(),
         execution=SimpleNamespace(paper_trade_only=False),
         network=SimpleNamespace(enforce_geoblock=False),
         logging=SimpleNamespace(
@@ -143,7 +137,6 @@ async def test_blocked_live_doctor_short_circuits_before_build_app(
     import pmcopy.app as app_module
 
     fake_config = SimpleNamespace(
-        evidence=EvidenceConfig(),
         execution=SimpleNamespace(paper_trade_only=False),
         network=SimpleNamespace(enforce_geoblock=False),
         logging=SimpleNamespace(
@@ -189,7 +182,6 @@ async def test_paper_mode_does_not_call_geoblock_gate(monkeypatch, admitted_prov
     import pmcopy.app as app_module
 
     fake_config = SimpleNamespace(
-        evidence=EvidenceConfig(),
         execution=SimpleNamespace(paper_trade_only=True),
         network=SimpleNamespace(enforce_geoblock=True),
         logging=SimpleNamespace(

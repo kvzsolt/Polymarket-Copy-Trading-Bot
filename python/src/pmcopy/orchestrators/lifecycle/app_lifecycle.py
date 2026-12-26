@@ -16,7 +16,6 @@ from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping, S
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, final, override
 
-from pmcopy.adapters.time.clock import SystemReceiptClock
 from pmcopy.application.runtime_state import (
     resolve_reservation_service,
     resolve_risk_state,
@@ -33,7 +32,6 @@ from pmcopy.orchestrators.bootstrap.runtime_bootstrap import (
 )
 from pmcopy.orchestrators.streaming.user_data_runtime import UserDataRuntime
 from pmcopy.services.accounts.account_lease import AccountLeaseManager
-from pmcopy.services.market_data.market_evidence import MarketEvidenceTap
 from pmcopy.services.market_data.market_readiness import MarketReadinessGroup
 from pmcopy.services.observability.metrics import MetricsRegistry, metrics
 from pmcopy.services.accounts.multi_user_config import RuntimeUser, UserFollowConfig
@@ -544,7 +542,6 @@ class RuntimeStreamCoordinator:
         quote_sink: Any = None,
         telemetry: WssTelemetryEmitter | None = None,
         latency: PipelineLatency | None = None,
-        evidence_runtime: Any | None = None,
         market_runtime_cls: Any = MarketDataRuntime,
         runtimes_out: dict[str, MarketDataRuntime] | None = None,
     ) -> dict[str, MarketDataRuntime]:
@@ -592,13 +589,6 @@ class RuntimeStreamCoordinator:
                 quote_sink=quote_sink,
                 telemetry=telemetry,
                 latency=latency,
-                evidence=(
-                    MarketEvidenceTap(
-                        evidence_runtime, SystemReceiptClock(), stream_id=runtime_user.user_id
-                    )
-                    if evidence_runtime is not None
-                    else None
-                ),
             )
             await market_runtime.start(initial_tokens)
             market_data_runtimes[runtime_user.user_id] = market_runtime
@@ -835,7 +825,6 @@ class RuntimeShutdownCoordinator:
         onchain_runtime: Any = None,
         pending_copy_tracker: Any = None,
         v1_runtime: Any = None,
-        evidence_drain: Any = None,
     ) -> None:
         """Cancel supervised/monitor tasks and stop runtime streams with error isolation."""
         shutdown_tasks = list(monitor_tasks)
@@ -890,8 +879,6 @@ class RuntimeShutdownCoordinator:
                     extra={"error": redact_error_detail(exc)},
                 )
 
-        if evidence_drain is not None:
-            await evidence_drain.aclose()
 
     async def release_account_leases(
         self,

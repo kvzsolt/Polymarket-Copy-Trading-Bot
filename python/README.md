@@ -1,4 +1,4 @@
-# `pmcopy` — Polymarket Copy-Trading Engine (Standalone Lite Edition)
+# `pmcopy` — Polymarket Copy-Trading Engine (Python)
 
 ![Python 3.13](https://img.shields.io/badge/python-3.13-blue.svg)
 ![Venue](https://img.shields.io/badge/venue-Polymarket-6f42c1.svg)
@@ -11,20 +11,14 @@
 
 ---
 
-## Wait—What Do You Mean "Lite (Lobotomized) Edition"?
+## What You Get
 
-Full transparency: this repository is the **standalone, self-hosted Lite engine** surgically detached—lovingly *lobotomized*, if we are being honest—from our full **Hosted Telegram Copy-Trading Bot**.
+- A local CLI (`pmcopy`) and a Docker Compose file. No account, no cloud service, no middleman.
+- Your own PostgreSQL 16 as ledger, with leases and crash recovery.
+- Polymarket order execution and Polygon WebSocket detection of leader trades.
+- A risk engine, seven sizing modes, several follower accounts in one process, and optional trader discovery through the Falcon API.
 
-We took out the cloud control plane, the chat UI, the managed multi-tenant infrastructure, and the cross-venue router, and left the **entire institutional execution core** intact so engineers and self-custody purists can run it on their own metal.
-
-| What You Get Here (`pmcopy` Open-Source Lite) | What Lives in the Hosted Telegram Bot |
-|---|---|
-| Pure local CLI (`pmcopy`) + Docker Compose—zero cloud middleman | Zero-DevOps cloud runtime controlled straight from Telegram 💬 |
-| Self-hosted PostgreSQL 16 ledger, leases, & crash recovery | Instant tap-to-copy wallets, live PnL cards, & push alerts |
-| Polymarket CLOB execution + Polygon WSS detection | **Polymarket live today + Kalshi support landing soon** 🚀 |
-| Full risk engine, 7 sizing modes, multi-copier YAML, & Falcon discovery | Managed infra, zero RPC/Postgres babysitting, & hosted UX |
-
-If you enjoy `chmod 600 secrets.env`, reading structured JSONL logs at 2 AM, and owning every packet between your box and Polygon: **stay right here, you are among friends.** If you would rather tap three buttons on your phone while waiting for coffee (and copy across **Kalshi** when it drops), that is what the hosted Telegram bot is for.
+There is also a [Rust version](../rust/README.md): one binary, less memory, fewer features. The two do not share configuration files or a database.
 
 ---
 
@@ -408,7 +402,6 @@ All base configuration templates live in `src/pmcopy/config/`. Every file is opt
 | `logging.yml` | Log verbosity (`INFO`/`DEBUG`), log directory, rotating JSONL audit file path, byte limit, and backup count | No |
 | `redemption.yml` | Gasless Polymarket Relayer redemption metadata (credentials live strictly in `secrets.env`) | Never (`PMCOPY__REDEMPTION__RELAYER_*`) |
 | `provider_budget.yml` | Local SQLite Alchemy CU usage ledger path and billing-cycle reset day | No |
-| `evidence.yml` | Optional local durable observation outbox and `pmledger` evidence publisher settings | Never (`PMCOPY__EVIDENCE__TOKEN`) |
 | `copiers.example.yml` | Schema v2 multi-copier fleet roster (env-var-only wallet references, per-copier limits, explicit follow whitelists) | Never (env-var *names* only) |
 | `environments/<env>/<service>.yml` | Per-environment sparse overrides selected via `PMCOPY_ENVIRONMENT` (e.g. `environments/live/*.yml`, `environments/example/*.yml`) | No |
 
@@ -501,13 +494,6 @@ onchain:
   pending_copy_confirmation_deadline_seconds: 60.0
   pending_copy_confirmation_max_tracked: 2048
   pending_copy_auto_unwind_enabled: false
-native:
-  state_path: data/native_detection.sqlite3
-  traders: []
-  pending_enabled: false
-  maximum_inclusions: 1000000
-  recovery_maximum_gap: 5000
-  recovery_overlap: 8
 ```
 </details>
 
@@ -886,26 +872,6 @@ limits:
 </details>
 
 <details>
-<summary><strong><code>evidence.yml</code></strong> — Optional local durable observation outbox & <code>pmledger</code> publisher</summary>
-
-Controls whether raw on-chain observations are persisted to a local SQLite outbox and forwarded to an external `pmledger` ingestion service. Off by default in standalone Lite deployments; set `PMCOPY__EVIDENCE__TOKEN` in `secrets.env` if enabling.
-
-```yaml
-# src/pmcopy/config/evidence.yml
-enabled: false
-outbox_path: data/evidence-outbox.sqlite3
-max_events: 10000
-max_bytes: 67108864
-max_history: 1000000
-origin: http://127.0.0.1:9104
-timeout_seconds: 5
-batch_size: 100
-retry_delay_seconds: 5
-history_journal_path: null
-```
-</details>
-
-<details>
 <summary><strong><code>environments/&lt;env&gt;/&lt;service&gt;.yml</code></strong> — Sparse environment overlays (<code>paper</code>, <code>live</code>, or custom)</summary>
 
 Environment folders under `src/pmcopy/config/environments/<name>/` override **only** the keys that differ from the base files when `PMCOPY_ENVIRONMENT=<name>` is active. Shipped `environments/live/` overrides include:
@@ -1024,7 +990,6 @@ Every operator action happens locally via `pmcopy` (or `python -m pmcopy` / `doc
 | `pmcopy resolve (--order-id ID \| --idempotency-key KEY) [...]` | Inspect evidence or record an audited manual terminal resolution (`filled`, `canceled`, `expired`, `confirmed_absent`) with automatic JSON backup. |
 | `pmcopy rotate-traders [--rescore-only]` | Run Falcon Wallet360 discovery and print the hysteresis-qualified leader roster (`--rescore-only` uses cached snapshots). |
 | `pmcopy profile-leader --wallet 0x... [--lookback-days N] [--output PATH]` | Profile a leader wallet's trading behavior and emit a structured JSON strategy profile. |
-| `pmcopy history-import --plan PATH [--journal PATH] [--execute-read-only]` | Preview or collect reviewed historical protocol evidence. |
 
 ### Observability, Logs & Troubleshooting
 - **Loopback Health & Metrics** — Bound locally (`127.0.0.1:9102` by default) exposing `/health`, `/health/ready`, and Prometheus `/metrics`.
@@ -1054,12 +1019,12 @@ src/pmcopy/
 ├── storage/         # postgres/ (asyncpg repos, migrations, copy-task/budget/risk-lot repos), local/ (SQLite)
 ├── services/        # Cohesive domain services:
 │   ├── accounts/    ├── accounting/  ├── compliance/     ├── copy_sizing_v5/  ├── copy_tasks/
-│   ├── discovery/   ├── evidence/    ├── execution/      ├── market_data/     ├── observability/
+│   ├── discovery/   ├── execution/      ├── market_data/     ├── observability/
 │   ├── onchain_detection/  ├── positions/  ├── providers/  ├── risk/  ├── strategy_profile/
 │   ├── telemetry/   └── trading/
 ├── orchestrators/   # Unified runtime orchestration:
 │   ├── app/         ├── bootstrap/   ├── copy_tasks/     ├── detection/       ├── discovery/
-│   ├── evidence/    ├── lifecycle/   ├── pipeline/       ├── settlement/      └── streaming/
+│   ├── lifecycle/   ├── pipeline/       ├── settlement/      └── streaming/
 ├── config/          # Strict Pydantic YAML schemas, layered loader, validators, & packaged service YAMLs
 ├── bot_cli/         # Operator CLI (`pmcopy run | doctor | tasks | trading | reconcile | drift | redeem | ...`)
 ├── telemetry_ui/    # Local operator telemetry UI helpers

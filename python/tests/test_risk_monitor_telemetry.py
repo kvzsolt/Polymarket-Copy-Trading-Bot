@@ -131,11 +131,8 @@ async def test_filled_protective_exit_reports_triggered_then_filled() -> None:
 
 
 @pytest.mark.asyncio
-async def test_protective_exit_keeps_unknown_fee_in_accounting_and_evidence() -> None:
+async def test_protective_exit_keeps_an_unknown_fee_unknown() -> None:
     """Immediate risk exits must not publish absent venue fees as measured zero."""
-    from pmcopy.storage.postgres.fill_evidence_projection import PostgresFillEvidenceProjection
-    from tests.test_copytrade_fill_evidence import FillClock
-    from tests.test_copytrade_fill_evidence_postgres import events
 
     class UnknownFeeExecution(_FakeExecutionService):
         async def execute(self, request):
@@ -146,9 +143,7 @@ async def test_protective_exit_keeps_unknown_fee_in_accounting_and_evidence() ->
     async with _pg_pool() as pool:
         await _seed_position(pool)
         context = _make_context(pool, execution_service=UnknownFeeExecution())
-        context.fills_repo = FillsRepo(
-            pool, evidence_projection=PostgresFillEvidenceProjection(clock=FillClock())
-        )
+        context.fills_repo = FillsRepo(pool)
         await rehydrate_position_manager(context)
 
         await run_risk_check_for_context(context)
@@ -157,10 +152,6 @@ async def test_protective_exit_keeps_unknown_fee_in_accounting_and_evidence() ->
         exits = [fill for fill in fills if fill["side"] == "SELL"]
         assert len(exits) == 1
         assert exits[0]["fee"] is None
-        observed = await events(pool)
-        assert len(observed) == 1
-        assert observed[0]["payload"].get("fee") is None
-        assert observed[0]["payload"].get("source_action_id") is None
 
 
 @pytest.mark.asyncio

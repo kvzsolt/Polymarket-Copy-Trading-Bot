@@ -168,7 +168,7 @@ class SettlementRpcClient:
         return raw["result"]
 
     def _retry_after(self, error: aiohttp.ClientResponseError) -> float:
-        value = (error.headers or {}).get("Retry-After", "")
+        value = error.headers.get("Retry-After", "") if error.headers else ""
         if value.isascii() and value.isdecimal():
             return float(min(int(value), self._BUDGET_SECONDS + 1))
         try:

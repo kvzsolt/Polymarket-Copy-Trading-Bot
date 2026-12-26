@@ -20,7 +20,6 @@ from pydantic import BaseModel, ConfigDict, SecretStr, TypeAdapter, ValidationEr
 
 from pmcopy.config.addresses import verified_polymarket_exchange_addresses
 from pmcopy.config.env import EnvValidationError, WalletConfig
-from pmcopy.config.evidence import EvidenceConfig, EvidenceSecretBoundary
 from pmcopy.config.provider_budget import ProviderBudgetConfig
 from pmcopy.config.redemption import RedemptionConfig, RedemptionSecretBoundary
 from pmcopy.config.schemas_core import (
@@ -100,7 +99,6 @@ SERVICE_CONFIG_FILES: tuple[str, ...] = (
     "logging",
     "redemption",
     "provider_budget",
-    "evidence",
 )
 
 
@@ -143,7 +141,6 @@ class _LayeredModel(BaseModel):
     logging: LoggingConfig = LoggingConfig()
     redemption: RedemptionConfig = RedemptionConfig()
     provider_budget: ProviderBudgetConfig = ProviderBudgetConfig()
-    evidence: EvidenceConfig = EvidenceConfig()
 
     @model_validator(mode="before")
     @classmethod
@@ -373,7 +370,6 @@ def _translate_legacy_payload(payload: Mapping[str, Any], *, source: str) -> dic
     """
     if source == "runtime.local.yml":
         RedemptionSecretBoundary.reject_yaml(payload)
-        EvidenceSecretBoundary.reject_yaml(payload)
     output: dict[str, Any] = {}
     for raw_section, content in payload.items():
         section = str(raw_section)
@@ -454,7 +450,6 @@ def _read_service_files(directory: Path) -> dict[str, Any]:
         if data:
             payload[service] = data
     RedemptionSecretBoundary.reject_yaml(payload)
-    EvidenceSecretBoundary.reject_yaml(payload)
     return payload
 
 

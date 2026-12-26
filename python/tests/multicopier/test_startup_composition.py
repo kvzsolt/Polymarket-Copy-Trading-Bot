@@ -62,7 +62,6 @@ class _StartupHarness:
             "pmcopy.orchestrators.bootstrap.provider_runtime.ProviderRuntime.from_config",
             lambda _config: provider,
         )
-        self.evidence_runtime = SimpleNamespace(start=AsyncMock(), aclose=AsyncMock())
 
         fake_application = SimpleNamespace(
             config=config,
@@ -198,7 +197,6 @@ async def _run_with_harness(harness):
     return await app_module._run_application(
         registry,
         startup_policy=None,
-        evidence_runtime=harness.evidence_runtime,
     )
 
 

@@ -203,7 +203,6 @@ def test_packaged_yaml_pending_detection_matches_typed_default() -> None:
     packaged = yaml.safe_load((ROOT / "src" / "pmcopy" / "config" / "detection.yml").read_text())
 
     assert packaged["mode"] == "on_chain_logs_only"
-    assert packaged["native"]["pending_enabled"] is False
 
 
 @pytest.mark.parametrize(

@@ -44,7 +44,7 @@ RUN pip wheel --no-cache-dir --no-deps -w /wheels .
 # ---------------------------------------------------------------------------
 FROM python:3.13.15-slim-bookworm
 
-LABEL org.opencontainers.image.source="https://github.com/kvzsolt/Polymarket-Copy-Trading-Bot-Python"
+LABEL org.opencontainers.image.source="https://github.com/kvzsolt/Polymarket-Copy-Trading-Bot"
 LABEL org.opencontainers.image.description="CCXT-only Polymarket copy trading bot — paper & live modes"
 
 ENV PYTHONDONTWRITEBYTECODE=1

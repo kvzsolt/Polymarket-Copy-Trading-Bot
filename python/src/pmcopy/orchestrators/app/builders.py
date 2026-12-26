@@ -681,7 +681,6 @@ async def _start_market_data_runtimes(
     quote_sink=None,
     telemetry: WssTelemetryEmitter | None = None,
     latency: PipelineLatency | None = None,
-    evidence_runtime: Any | None = None,
     runtimes_out: dict[str, MarketDataRuntime] | None = None,
 ) -> dict[str, MarketDataRuntime]:
     """Start WSS-backed market data runtimes, keyed by user_id."""
@@ -695,7 +694,6 @@ async def _start_market_data_runtimes(
         quote_sink=quote_sink,
         telemetry=telemetry,
         latency=latency,
-        evidence_runtime=evidence_runtime,
         market_runtime_cls=_app_facade_attr("MarketDataRuntime", MarketDataRuntime),
         runtimes_out=runtimes_out,
     )
@@ -849,7 +847,6 @@ async def _shutdown_runtime(
     onchain_runtime=None,
     pending_copy_tracker=None,
     v1_runtime=None,
-    evidence_drain=None,
     account_lease_manager: AccountLeaseManager | None = None,
 ) -> None:
     coordinator = RuntimeShutdownCoordinator(logger=logger)
@@ -861,7 +858,6 @@ async def _shutdown_runtime(
         onchain_runtime=onchain_runtime,
         pending_copy_tracker=pending_copy_tracker,
         v1_runtime=v1_runtime,
-        evidence_drain=evidence_drain,
     )
 
     # Task 21 — release every held account lease BEFORE the pool closes.

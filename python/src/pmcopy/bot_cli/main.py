@@ -1,10 +1,6 @@
 import argparse
 import sys
 
-from pmcopy.bot_cli.commands.history_import import (
-    register_history_import_command,
-    run_history_import,
-)
 
 from pmcopy.bot_cli.commands import (
     register_doctor_command,
@@ -42,7 +38,6 @@ from pmcopy.bot_cli.commands import (
 )
 
 _COMMANDS = [
-    ("history-import", register_history_import_command, run_history_import),
     ("doctor", register_doctor_command, run_doctor),
     ("status", register_status_command, run_status),
     ("orders", register_orders_command, run_orders),

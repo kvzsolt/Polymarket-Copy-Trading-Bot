@@ -58,7 +58,6 @@ if TYPE_CHECKING:
     from pmcopy.integrations.polymarket.venue_runtime import PolymarketVenueRuntime
     from pmcopy.services.execution.ambiguous_recovery import AmbiguousSubmissionRecoveryService
     from pmcopy.services.positions.manual_sync_service import ManualSyncService
-    from pmcopy.storage.postgres.fill_evidence_projection import PostgresFillEvidenceProjection
 
 logger = get_logger("RuntimeBootstrap")
 
@@ -261,7 +260,6 @@ def build_user_state(
     telemetry: TelemetryEmitters | None = None,
     copy_admission: CopyAdmission | None = None,
     provider_runtime: Any = None,
-    evidence_projection: PostgresFillEvidenceProjection | None = None,
     venue_circuit_breaker: CircuitBreaker | None = None,
 ) -> UserRuntimeState:
     """Build one follower runtime from injected configuration and ports.
@@ -291,7 +289,6 @@ def build_user_state(
     fills_repo = _bootstrap_facade_attr("FillsRepo", FillsRepo)(
         pool,
         task_projection=PostgresTaskFillProjection(PostgresRiskLotRepository(pool)),
-        evidence_projection=evidence_projection,
     )
     positions_repo = PositionsRepo(pool)
     risk_blocks_repo = RiskBlocksRepo(pool)

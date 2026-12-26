@@ -25,7 +25,6 @@ import asyncpg
 from pmcopy.interfaces.repositories import AbstractFillRepository
 from pmcopy.services.execution.fill_accounting import AccountedOrderFill, FillAccountingConflict
 from pmcopy.storage.postgres.task_fill_projection import PostgresTaskFillProjection
-from pmcopy.storage.postgres.fill_evidence_projection import PostgresFillEvidenceProjection
 
 if TYPE_CHECKING:
     from pmcopy.storage.postgres.positions_repo import PositionRecord, PositionsRepo
@@ -59,11 +58,9 @@ class FillsRepo(AbstractFillRepository):
         pool: asyncpg.Pool,
         *,
         task_projection: PostgresTaskFillProjection | None = None,
-        evidence_projection: PostgresFillEvidenceProjection | None = None,
     ):
         self._pool = pool
         self._task_projection = task_projection
-        self._evidence_projection = evidence_projection
 
     async def accounted_order_fill(self, user_id: str, order_id: str) -> AccountedOrderFill:
         """Read confirmed ledger totals scoped to one follower and venue order."""
@@ -131,8 +128,6 @@ class FillsRepo(AbstractFillRepository):
                     record.fee is not None,
                 )
                 fill_id = int(new_id) if new_id is not None else 0
-                if fill_id and self._evidence_projection is not None:
-                    await self._evidence_projection.apply(conn, fill_id, record)
                 return fill_id
 
     async def append_fill_and_apply(
@@ -278,8 +273,6 @@ class FillsRepo(AbstractFillRepository):
                     )
                 if self._task_projection is not None:
                     await self._task_projection.apply(conn, fill_id, record)
-                if self._evidence_projection is not None:
-                    await self._evidence_projection.apply(conn, fill_id, record)
                 return fill_id, updated
 
     async def list_fills_for_user(self, user_id: str) -> list[dict]:

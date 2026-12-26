@@ -1,4 +1,4 @@
-"""Compose one Finland-local admission ledger for all approved RPC consumers."""
+"""Compose one local admission ledger for all approved RPC consumers."""
 
 from __future__ import annotations
 
@@ -37,7 +37,7 @@ class SystemProviderClock:
 
 @dataclass(frozen=True)
 class ProviderRuntime:
-    """Own the ledger and transport adapters independently of the Hungary network."""
+    """Own the ledger and transport adapters."""
 
     budget: SqliteProviderBudget
     endpoints: ProviderEndpoints

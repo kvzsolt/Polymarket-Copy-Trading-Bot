@@ -10,7 +10,6 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
 from pmcopy.config.auto_follow import AutoFollowConfig
 from pmcopy.config.env import WalletConfig
-from pmcopy.config.evidence import EvidenceConfig
 from pmcopy.config.provider_budget import ProviderBudgetConfig
 from pmcopy.config.redemption import RedemptionConfig
 from pmcopy.config.schemas_core import (
@@ -475,7 +474,6 @@ class AppConfig:
     logging: LoggingConfig = field(default_factory=LoggingConfig)
     redemption: RedemptionConfig = field(default_factory=RedemptionConfig)
     provider_budget: ProviderBudgetConfig = field(default_factory=ProviderBudgetConfig)
-    evidence: EvidenceConfig = field(default_factory=EvidenceConfig)
     # Derived loader metadata used by the operator API to select the exact
     # environment override directory. It is not a service-owned YAML section.
     environment: str = "paper"

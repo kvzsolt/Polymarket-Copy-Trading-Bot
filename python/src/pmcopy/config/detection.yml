@@ -24,10 +24,3 @@ onchain:
   pending_copy_confirmation_deadline_seconds: 60.0
   pending_copy_confirmation_max_tracked: 2048
   pending_copy_auto_unwind_enabled: false
-native:
-  state_path: data/native_detection.sqlite3
-  traders: []
-  pending_enabled: false
-  maximum_inclusions: 1000000
-  recovery_maximum_gap: 5000
-  recovery_overlap: 8

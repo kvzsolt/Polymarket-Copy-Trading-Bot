@@ -15,9 +15,9 @@ class TestObservedRpc:
 
     async def test_production_runtime_injects_native_receipt_into_shared_gateway(self, tmp_path):
         from pmcopy.orchestrators.bootstrap.provider_runtime import ProviderRuntime
-        from tests.test_copytrade_provider_runtime import Clock, TestProviderRuntime
+        from tests.test_provider_runtime import Clock, TestProviderRuntime
 
-        receipt = TransportReceipt(1800000000123, 7, "finland", 1800000000123456789)
+        receipt = TransportReceipt(1800000000123, 7, "boot-1", 1800000000123456789)
         runtime = ProviderRuntime.from_config(
             TestProviderRuntime().config(tmp_path),
             clock=Clock(),
@@ -41,7 +41,7 @@ class TestObservedRpc:
         import pmcopy.clients.network.provider_transport as module
 
         sequence = []
-        receipt = TransportReceipt(1800000000123, 7, "finland", 1800000000123456789)
+        receipt = TransportReceipt(1800000000123, 7, "boot-1", 1800000000123456789)
 
         class Clock:
             def capture(self):
