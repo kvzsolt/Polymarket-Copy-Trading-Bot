@@ -38,7 +38,8 @@
 
 name: 241532532432
 wallet: "0xce0b1054a2adb61a3efe8bcd42acc8d40154b974"
-enabled: true
+# An example: set this to true to copy this wallet, or replace it with your own.
+enabled: false
 
 task:
   monitoring_mode: normal

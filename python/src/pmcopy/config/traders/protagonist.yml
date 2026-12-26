@@ -43,7 +43,8 @@
 
 name: protagonist
 wallet: "0x066db61cb41e262d3c773172ae7179d7c20c07bc"
-enabled: true
+# An example: set this to true to copy this wallet, or replace it with your own.
+enabled: false
 
 # Per-leader copy-admission gate: widen the one-shot copy-entry FAK band for
 # this leader alone. Unset values inherit from config/copy_trading.yml.

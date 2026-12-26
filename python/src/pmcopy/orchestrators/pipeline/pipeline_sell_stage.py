@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from decimal import ROUND_DOWN, Decimal
 from typing import Any
 
@@ -24,6 +25,7 @@ from pmcopy.orchestrators.pipeline.pipeline_sizing_and_caps import (
 )
 from pmcopy.services.execution.execution_service import ExecutionRequest
 from pmcopy.services.observability.metrics import metrics
+from pmcopy.services.positions.copied_shares import sellable_shares
 from pmcopy.storage.postgres.orders_repo import _RETRYABLE_FAILED_STATUS
 from pmcopy.utils.logger import (
     get_logger,
@@ -150,6 +152,27 @@ async def _prepare_sell_execution_request(
         )
         results.append(TradePipelineResult(trade_key, "skipped", skip_code, None))
         return None, None
+
+    sellable = await sellable_shares(context, pos)
+    if sellable <= 0:
+        skip_code = "position_not_copied"
+        reason = "the shares were not bought by the bot"
+        print_skip_reason("SELL skipped", reason)
+        metrics.inc("trades_skipped_total", labels={**labels, "reason": skip_code})
+        await context.orders_repo.mark_processed_trade(
+            trade_key=trade_key,
+            user_id=context.user_id,
+            leader_id=leader_id,
+            tx_hash=signal.tx_hash,
+            side=signal.side,
+            asset=signal.token_id,
+            condition_id=signal.condition_id,
+            status=f"skipped_{skip_code}",
+        )
+        results.append(TradePipelineResult(trade_key, "skipped", skip_code, None))
+        return None, None
+    if sellable < pos.size_tokens:
+        pos = replace(pos, size_tokens=sellable)
 
     # Capture entry price before apply_fill mutates or closes/deletes the position.
     sell_entry_price = PositionCostBasis.from_value(

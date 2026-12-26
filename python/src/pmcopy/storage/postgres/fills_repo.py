@@ -275,6 +275,23 @@ class FillsRepo(AbstractFillRepository):
                     await self._task_projection.apply(conn, fill_id, record)
                 return fill_id, updated
 
+    async def net_bought_shares(self, user_id: str, condition_id: str, token_id: str) -> Decimal:
+        """Return the shares the bot bought minus those it sold."""
+        async with self._pool.acquire() as conn:
+            shares = await conn.fetchval(
+                """
+                SELECT COALESCE(SUM(
+                    CASE WHEN UPPER(side) = 'BUY' THEN size_tokens::numeric
+                         ELSE -size_tokens::numeric END
+                ), 0)
+                FROM fills WHERE user_id = $1 AND condition_id = $2 AND token_id = $3
+                """,
+                user_id,
+                condition_id,
+                token_id,
+            )
+        return Decimal(str(shares))
+
     async def buy_spending_since(
         self, user_id: str, since_epoch: float
     ) -> list[tuple[float, Decimal]]:

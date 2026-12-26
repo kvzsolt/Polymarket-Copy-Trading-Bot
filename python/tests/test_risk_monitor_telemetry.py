@@ -33,6 +33,7 @@ from pmcopy.services.telemetry import (
 )
 from pmcopy.storage.postgres.fills_repo import FillRecord, FillsRepo
 from pmcopy.storage.postgres.positions_repo import PositionsRepo
+from tests.config_helpers import load_test_config
 from tests.telemetry_helpers import raising_emitters, recording_emitters
 from tests.test_issue72_risk_block_correctness import (
     FAKE_TOKEN_ID,
@@ -128,6 +129,28 @@ async def test_filled_protective_exit_reports_triggered_then_filled() -> None:
         ]
         assert {event.task_ref for event in events} == {_POSITION_REF}
         assert {call.producer for call in service.calls} == {TelemetryProducer.RISK}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("copied", "sold"), [("0", None), ("4", Decimal(4))])
+async def test_protective_exit_leaves_shares_bought_by_hand(copied: str, sold) -> None:
+    """The wallet holds 10 shares of a token of which the bot bought none or 4."""
+    async with _pg_pool() as pool:
+        await _seed_position(pool)
+        async with pool.acquire() as conn:
+            await conn.execute("UPDATE positions SET leader_id = NULL")
+            await conn.execute("UPDATE fills SET size_tokens = $1", copied)
+        execution = _CountingExecutionService()
+        context = _make_context(pool, execution_service=execution)
+        context.fills_repo = FillsRepo(pool)
+        context.config = load_test_config()
+        await rehydrate_position_manager(context)
+
+        await run_risk_check_for_context(context)
+
+        assert execution.calls == (0 if sold is None else 1)
+        sells = [f for f in await context.fills_repo.list_fills_for_user("u1") if f["side"] == "SELL"]
+        assert [Decimal(fill["size_tokens"]) for fill in sells] == ([] if sold is None else [sold])
 
 
 @pytest.mark.asyncio

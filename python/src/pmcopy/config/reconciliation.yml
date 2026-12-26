@@ -74,8 +74,9 @@ position_drift:
   # Automatically remove local positions proven zero at venue after holdoff.
   # Speeds cleanup but requires trustworthy account data.
   allow_auto_prune_zero: true
-  # true imports positions created outside the bot; false treats them as drift.
-  # Tracking improves reconciliation but expands ownership/accounting scope.
+  # true hands every position of the wallet to the bot, also those bought by
+  # hand: stop-loss, take-profit and copied sells may then sell them. false
+  # treats them as drift, and the bot only sells what it bought itself.
   allow_external_position_tracking: false
   # Pause only affected scope while drift is unresolved. true contains risk;
   # false permits potentially conflicting actions.

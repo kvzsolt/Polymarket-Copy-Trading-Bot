@@ -25,6 +25,7 @@ from pmcopy.application.runtime_state import (
 from pmcopy.integrations.polymarket.models import PRICE_TOKEN_NOT_FOUND  # noqa: F401
 from pmcopy.services.execution.execution_service import ExecutionRequest  # noqa: F401
 from pmcopy.services.observability.metrics import metrics
+from pmcopy.services.positions.copied_shares import sellable_shares
 from pmcopy.services.positions.position_action_coordinator import PositionScope  # noqa: F401
 from pmcopy.services.risk.risk_engine import active_policy
 from pmcopy.services.risk.risk_exit_dispatcher import (
@@ -260,7 +261,8 @@ async def run_risk_check_for_context(
 
                 _block_metadata["trigger_fraction"] = fraction
 
-                sell_size = (pos.size_tokens * Decimal(str(fraction))).quantize(
+                sellable = await sellable_shares(context, pos)
+                sell_size = (sellable * Decimal(str(fraction))).quantize(
                     Decimal("0.00000001")
                 )
                 if sell_size <= 0:

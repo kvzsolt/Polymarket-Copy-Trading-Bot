@@ -641,6 +641,10 @@ async def _run_application(
             "no_leaders_monitored",
             extra={"reason": "no_user_follows_active_leaders"},
         )
+        print_error(
+            "no trader is followed, so nothing will be copied. Set enabled: true in a file of "
+            "config/traders/, or add one for the wallet you want to copy."
+        )
         metrics.inc("no_leaders_monitored_total")
 
     # Prepare the task lifecycle before startup reconciliation so orders-table

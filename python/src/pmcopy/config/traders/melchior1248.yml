@@ -43,7 +43,8 @@
 
 name: melchior1248
 wallet: "0x36901eb0f21519cc9055662a6d2483e96da1e16f"
-enabled: true
+# An example: set this to true to copy this wallet, or replace it with your own.
+enabled: false
 
 # Per-leader copy-admission gate: widen the one-shot copy-entry FAK band for
 # this leader alone. Unset values inherit from config/copy_trading.yml.
