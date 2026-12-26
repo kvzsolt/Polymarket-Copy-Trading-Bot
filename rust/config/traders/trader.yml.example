@@ -1,0 +1,105 @@
+# One followed trader. Copy this file to config/traders/<any-name>.yml and set the wallet.
+#
+# `pmcopy run` loads new files at the start. After a change, run `pmcopy tasks sync`;
+# add --prune to delete the tasks of files that you removed.
+
+wallet: "0x0000000000000000000000000000000000000000"
+# false keeps the task but stops copying.
+enabled: true
+
+task:
+  monitoring_mode: normal
+  sizing_mode: fixed
+
+  # How much to buy.
+  sizing:
+    enabled: true
+    # fixed | proportional | exact_mirror | balance_weighted | portfolio_weighted | adaptive | tiered
+    mode: fixed
+    # USDC per trade in mode fixed. Polymarket needs at least 5 shares per order.
+    fixed_amount: 5
+    # Percent of the leader's trade in mode proportional.
+    percentage: 5
+    trade_multiplier: 1
+    weighted_multiplier: 1
+    buy_min_amount: 1
+    buy_max_amount: 12.5
+    copyable_balance_percent: 25
+    proportional_balance_cap_enabled: true
+    # true skips a trade when the leader's balance cannot be read. Not needed in mode fixed.
+    require_leader_balance: false
+    strict_fixed_amount: true
+    strict_exact_mirror: true
+
+  # Which price is still acceptable.
+  price:
+    enabled: true
+    min_price: 0.20
+    max_price: 0.90
+    offset_mode: fixed
+    offset_direction: above
+    offset: 0.04
+    max_slippage_percent: 8
+
+  # What to copy.
+  reaction:
+    enabled: true
+    follow_buys: true
+    copy_sells: true
+    buy_on_sells: false
+    counter_trade: false
+    copy_side: both
+    copy_merges: false
+    copy_splits: false
+    copy_conversions: false
+
+  # Exits of your own, in percent of the entry price. Remove a line to switch it off.
+  # There is no other stop-loss: without this block only the leader's sells close a position.
+  protective_risk:
+    enabled: true
+    stop_loss_percent: 40
+    take_profit_percent: 90
+
+  # Limits of this trader. 0 means no limit.
+  spend:
+    enabled: true
+    max_total: 0
+    max_daily: 50
+    max_per_market: 10
+    one_entry_per_market: false
+    global_one_entry_per_market: false
+    one_entry_per_sports_type: false
+
+  # Copy only leader trades of this size in USDC.
+  trigger:
+    enabled: false
+    min_notional: 0
+    max_notional: 0
+
+  market_filter:
+    enabled: false
+    include_keywords: []
+    exclude_keywords: []
+    categories: []
+    tokens: []
+    timeframes: []
+    min_liquidity_usdc: 0
+    min_volume_24h_usdc: 0
+    max_days_until_close: 0
+    allow_expired_unresolved: false
+
+  schedule:
+    enabled: false
+    timezone_name: UTC
+    start: "00:00"
+    end: "00:00"
+
+  # Optional. Without it the task trades in the mode of the bot. `lightning` copies trades that
+  # are still pending; it needs a Bravado key and falls back to `standard` without one.
+  # trade:
+  #   schema_version: "1.0.0"
+  #   policy_version: "0.3.0"
+  #   detection_mode: standard
+  #   run_mode: paper
+  #   fallback_policy: degrade_to_standard
+  #   execution_policy: { order_type: market }

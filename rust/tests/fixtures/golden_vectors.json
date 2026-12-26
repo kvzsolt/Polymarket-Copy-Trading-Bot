@@ -1,0 +1,4739 @@
+{
+  "builder_fee": {
+    "address": "0x1234567890abcdef1234567890abcdef12345678",
+    "fee_bps_25_bytes32": "0x0000000000000000000000191234567890abcdef1234567890abcdef12345678",
+    "fee_free_bytes32": "0x0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "copy_policy": {
+    "encoded_configuration": "{\"cooldown\":{\"enabled\":true,\"market_seconds\":60,\"task_seconds\":15},\"limit\":{\"buy_offset\":{\"direction\":\"above\",\"mode\":\"percentage\",\"value\":\"0\"},\"cancel_on_expiry\":true,\"enabled\":false,\"fallback\":\"none\",\"max_quote_age_seconds\":5,\"post_only\":false,\"sell_offset\":{\"direction\":\"below\",\"mode\":\"percentage\",\"value\":\"0\"},\"ttl_seconds\":0},\"market_filter\":{\"allow_expired_unresolved\":false,\"categories\":[],\"enabled\":true,\"exclude_keywords\":[],\"include_keywords\":[],\"max_days_until_close\":\"0\",\"min_liquidity_usdc\":\"0\",\"min_volume_24h_usdc\":\"0\",\"timeframes\":[],\"tokens\":[]},\"price\":{\"enabled\":true,\"max_price\":\"0.85\",\"max_slippage_percent\":\"2.5\",\"min_price\":\"0.15\",\"offset\":\"0\",\"offset_direction\":\"above\",\"offset_mode\":\"disabled\"},\"protective_risk\":{\"enabled\":true,\"layered_stop_loss\":[],\"layered_take_profit\":[],\"policy_schema_version\":2,\"stop_loss_percent\":\"15\",\"stop_loss_price\":null,\"take_profit_percent\":\"30\",\"take_profit_price\":null,\"trailing_activation_gain_percent\":\"12\",\"trailing_stop_percent\":\"10\"},\"reaction\":{\"buy_on_sells\":false,\"copy_conversions\":false,\"copy_merges\":false,\"copy_sells\":true,\"copy_side\":\"both\",\"copy_splits\":false,\"counter_trade\":false,\"enabled\":true,\"follow_buys\":true},\"schedule\":{\"enabled\":true,\"end\":\"22:00\",\"start\":\"08:00\",\"timezone_name\":\"UTC\",\"weekdays\":[1,2,3,4,5]},\"sizing\":{\"buy_max_amount\":\"8\",\"buy_min_amount\":\"5\",\"copyable_balance_percent\":\"75\",\"enabled\":true,\"fixed_amount\":\"3\",\"mode\":\"proportional\",\"percentage\":\"4\",\"proportional_balance_cap_enabled\":true,\"require_leader_balance\":true,\"strict_exact_mirror\":true,\"strict_fixed_amount\":true,\"trade_multiplier\":\"1\",\"weighted_multiplier\":\"1\"},\"spend\":{\"enabled\":true,\"global_one_entry_per_market\":false,\"max_daily\":\"250\",\"max_per_market\":\"100\",\"max_total\":\"1000\",\"one_entry_per_market\":true,\"one_entry_per_sports_type\":false},\"trade\":{\"detection_mode\":\"standard\",\"execution_policy\":{\"order_type\":\"market\"},\"fallback_policy\":\"degrade_to_standard\",\"policy_version\":\"0.3.0\",\"run_mode\":\"paper\",\"schema_version\":\"1.0.0\"},\"trigger\":{\"enabled\":true,\"max_notional\":\"5000\",\"min_notional\":\"5\"}}",
+    "protective_policy_fingerprint": "851113562b54536af0a728c4e5e9a7edf279f067e5b46246357565c98b751eeb",
+    "sizing_v5": [
+      {
+        "allowed": true,
+        "final_notional": "12.50",
+        "mode": "fixed",
+        "policy_hash": "95137299c4c013bb743a45e2e8e87c977ef36806ca5437b436ff96b3cff111b2",
+        "reason": "sized",
+        "requested_notional": "12.50"
+      },
+      {
+        "allowed": false,
+        "final_notional": "0",
+        "mode": "exact_mirror",
+        "policy_hash": "f3b30009e01510d8d9203f59a8ada2f98add9ff36519a314c933c1b5b23bd4b9",
+        "reason": "strict_mode_exceeds_available_budget",
+        "requested_notional": "250.00"
+      },
+      {
+        "allowed": true,
+        "final_notional": "31.2500",
+        "mode": "proportional",
+        "policy_hash": "91a198dc2a0f20965d4dcf65ddb1d0df6db17193c411b5389595529dc58c1da6",
+        "reason": "sized",
+        "requested_notional": "31.2500"
+      },
+      {
+        "allowed": true,
+        "final_notional": "50.0000000",
+        "mode": "balance_weighted",
+        "policy_hash": "48f1ca98bb548513a60e15236b56809375967ef6b92369c7b42344bf0206a9ee",
+        "reason": "sized",
+        "requested_notional": "50.0000000"
+      },
+      {
+        "allowed": true,
+        "final_notional": "50.0",
+        "mode": "portfolio_weighted",
+        "policy_hash": "6326d107ada67c52139e91d2f2e46c7209c0d550ed9a55ac7446050275bc94d9",
+        "reason": "sized",
+        "requested_notional": "80.000000"
+      },
+      {
+        "allowed": true,
+        "final_notional": "31.250000",
+        "mode": "adaptive",
+        "policy_hash": "3d8c64114e6de3532f09535e361a25bc829d82a5b723b0822c17b0db84e0098d",
+        "reason": "sized",
+        "requested_notional": "31.250000"
+      },
+      {
+        "allowed": true,
+        "final_notional": "40.0000",
+        "mode": "tiered",
+        "policy_hash": "f90ed69b8774224e29b12aeffa34b178af63d52599c982c5d333035229ad60c1",
+        "reason": "sized",
+        "requested_notional": "40.0000"
+      }
+    ],
+    "task_policy_fingerprint": "1c80cb46d2e59d8213551beba176fc76b25c763cb4b21002060b1ea35a3ec555"
+  },
+  "crypto": {
+    "clob_auth_l1": {
+      "signature": "0xf86982e5ec770eeed269732b52db602549837881ad6914926b5e4540517cec592f7690b648e64856fe6efcc3397f0117847698b5b44e1eeb73cd8c8a53638c0a1b",
+      "typed_data": {
+        "domain": {
+          "chainId": 137,
+          "name": "ClobAuthDomain",
+          "version": "1"
+        },
+        "message": {
+          "address": "0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266",
+          "message": "This message attests that I control the given wallet",
+          "nonce": 0,
+          "timestamp": "1765022400"
+        },
+        "primaryType": "ClobAuth",
+        "types": {
+          "ClobAuth": [
+            {
+              "name": "address",
+              "type": "address"
+            },
+            {
+              "name": "timestamp",
+              "type": "string"
+            },
+            {
+              "name": "nonce",
+              "type": "uint256"
+            },
+            {
+              "name": "message",
+              "type": "string"
+            }
+          ]
+        }
+      }
+    },
+    "create2_beacon_wallet": "0xBc0fF067b7740Eff76C1ca93c875Ba6B890d6B50",
+    "create2_uups_wallet": "0xdf8b9E8f9AB23f261F6e1B171B7454ae6E46Ba76",
+    "deposit_wallet_batch": {
+      "signature": "0x674d94ac6e78b24b4a2af6740e61f707319f1670038e5773eed06412dd1fe5865809a7759368b147166c4f66e1c7e951d365fee32bd63733bfd3aff5d5a89eaf1c",
+      "submission_json": "{\"type\":\"WALLET\",\"from\":\"0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266\",\"to\":\"0x00000000000fb5c9adea0298d729a0cb3823cc07\",\"nonce\":\"7\",\"signature\":\"0x674d94ac6e78b24b4a2af6740e61f707319f1670038e5773eed06412dd1fe5865809a7759368b147166c4f66e1c7e951d365fee32bd63733bfd3aff5d5a89eaf1c\",\"metadata\":\"pmcopy deposit wallet batch\",\"depositWalletParams\":{\"depositWallet\":\"0xdf8b9e8f9ab23f261f6e1b171b7454ae6e46ba76\",\"deadline\":\"1765063450\",\"calls\":[{\"target\":\"0xc011a7e12a19f7b1f670d46f03b03f3342e82dfb\",\"value\":\"0\",\"data\":\"0xa9059cbb000000000000000000000000f39fd6e51aad88f6f4ce6ab8827279cfffb922660000000000000000000000000000000000000000000000000000000000e4e1c0\"}]}}",
+      "typed_data": {
+        "domain": {
+          "chainId": 137,
+          "name": "DepositWallet",
+          "verifyingContract": "0xdf8b9e8f9ab23f261f6e1b171b7454ae6e46ba76",
+          "version": "1"
+        },
+        "message": {
+          "calls": [
+            {
+              "data": "0xa9059cbb000000000000000000000000f39fd6e51aad88f6f4ce6ab8827279cfffb922660000000000000000000000000000000000000000000000000000000000e4e1c0",
+              "target": "0xc011a7e12a19f7b1f670d46f03b03f3342e82dfb",
+              "value": "0"
+            }
+          ],
+          "deadline": "1765063450",
+          "nonce": "7",
+          "wallet": "0xdf8b9e8f9ab23f261f6e1b171b7454ae6e46ba76"
+        },
+        "primaryType": "Batch",
+        "types": {
+          "Batch": [
+            {
+              "name": "wallet",
+              "type": "address"
+            },
+            {
+              "name": "nonce",
+              "type": "uint256"
+            },
+            {
+              "name": "deadline",
+              "type": "uint256"
+            },
+            {
+              "name": "calls",
+              "type": "Call[]"
+            }
+          ],
+          "Call": [
+            {
+              "name": "target",
+              "type": "address"
+            },
+            {
+              "name": "value",
+              "type": "uint256"
+            },
+            {
+              "name": "data",
+              "type": "bytes"
+            }
+          ]
+        }
+      }
+    },
+    "hmac": {
+      "b64url_secret": "cG1jb3B5LWRldGVybWluaXN0aWMtdGVzdC1rZXktMzI=",
+      "body_utf8": "{\"deferExec\":false,\"orderType\":\"FAK\",\"owner\":\"test-api-key\"}",
+      "builder_headers": {
+        "POLY_BUILDER_API_KEY": "builder-key-1",
+        "POLY_BUILDER_PASSPHRASE": "builder-pass-1",
+        "POLY_BUILDER_SIGNATURE": "3TIim82gqZ6gjme8aecBu6N-zF453n58nKHPM9_tLDE=",
+        "POLY_BUILDER_TIMESTAMP": "1796558400"
+      },
+      "l2_signature": "Ehr9d1_2zcruGddbD2J6J5ncOkuKjGeAuDKNX4hN2Do=",
+      "method": "POST",
+      "path": "/order",
+      "timestamp": "1796558400"
+    },
+    "order_neg_risk": {
+      "inner_signature": "0xe7a851bce681c02bae3cd65af141ca524afe48225916324583c146a0f8a30aae1356d04389cb6f2b17c86422c68bef856bbd798c435142472af3561e8225a0921c",
+      "typed_data": {
+        "domain": {
+          "chainId": 137,
+          "name": "Polymarket CTF Exchange",
+          "verifyingContract": "0xe2222d279d744050d28e00520010520000310f59",
+          "version": "2"
+        },
+        "message": {
+          "chainId": 137,
+          "contents": {
+            "builder": "0x0000000000000000000000000000000000000000000000000000000000000000",
+            "maker": "0xbc0ff067b7740eff76c1ca93c875ba6b890d6b50",
+            "makerAmount": 50000000,
+            "metadata": "0x0000000000000000000000000000000000000000000000000000000000000000",
+            "salt": 1765059850999,
+            "side": 1,
+            "signatureType": 3,
+            "signer": "0xbc0ff067b7740eff76c1ca93c875ba6b890d6b50",
+            "takerAmount": 27500000,
+            "timestamp": 1765059850999,
+            "tokenId": "71321045679252212594626385532706912750332728571942532289631379312455583992563"
+          },
+          "name": "DepositWallet",
+          "salt": "0x0000000000000000000000000000000000000000000000000000000000000000",
+          "verifyingContract": "0xbc0ff067b7740eff76c1ca93c875ba6b890d6b50",
+          "version": "1"
+        },
+        "primaryType": "TypedDataSign",
+        "types": {
+          "EIP712Domain": [
+            {
+              "name": "name",
+              "type": "string"
+            },
+            {
+              "name": "version",
+              "type": "string"
+            },
+            {
+              "name": "chainId",
+              "type": "uint256"
+            },
+            {
+              "name": "verifyingContract",
+              "type": "address"
+            }
+          ],
+          "Order": [
+            {
+              "name": "salt",
+              "type": "uint256"
+            },
+            {
+              "name": "maker",
+              "type": "address"
+            },
+            {
+              "name": "signer",
+              "type": "address"
+            },
+            {
+              "name": "tokenId",
+              "type": "uint256"
+            },
+            {
+              "name": "makerAmount",
+              "type": "uint256"
+            },
+            {
+              "name": "takerAmount",
+              "type": "uint256"
+            },
+            {
+              "name": "side",
+              "type": "uint8"
+            },
+            {
+              "name": "signatureType",
+              "type": "uint8"
+            },
+            {
+              "name": "timestamp",
+              "type": "uint256"
+            },
+            {
+              "name": "metadata",
+              "type": "bytes32"
+            },
+            {
+              "name": "builder",
+              "type": "bytes32"
+            }
+          ],
+          "TypedDataSign": [
+            {
+              "name": "contents",
+              "type": "Order"
+            },
+            {
+              "name": "name",
+              "type": "string"
+            },
+            {
+              "name": "version",
+              "type": "string"
+            },
+            {
+              "name": "chainId",
+              "type": "uint256"
+            },
+            {
+              "name": "verifyingContract",
+              "type": "address"
+            },
+            {
+              "name": "salt",
+              "type": "bytes32"
+            }
+          ]
+        }
+      },
+      "wrapped_erc7739_signature": "0xe7a851bce681c02bae3cd65af141ca524afe48225916324583c146a0f8a30aae1356d04389cb6f2b17c86422c68bef856bbd798c435142472af3561e8225a0921c9b858f53327b0bd13af8ec14cfb35234fb9eb7b0504d1a4e61f433840d30e81aee71207d9c22af6dfe3943de271f921c27aaac91d08163f2c90a90013d13a9774f726465722875696e743235362073616c742c61646472657373206d616b65722c61646472657373207369676e65722c75696e7432353620746f6b656e49642c75696e74323536206d616b6572416d6f756e742c75696e743235362074616b6572416d6f756e742c75696e743820736964652c75696e7438207369676e6174757265547970652c75696e743235362074696d657374616d702c62797465733332206d657461646174612c62797465733332206275696c6465722900ba"
+    },
+    "order_standard": {
+      "inner_signature": "0xded8eb41985091c917c615c7aff04cc7aa791358273f4821991ea108d6c41d7a3169bee2b3e68a55379958d0dc18cb8da9e0c8879107d2b6ebdc68d42e4d4f7d1b",
+      "recovered_owner": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+      "typed_data": {
+        "domain": {
+          "chainId": 137,
+          "name": "Polymarket CTF Exchange",
+          "verifyingContract": "0xe111180000d2663c0091e4f400237545b87b996b",
+          "version": "2"
+        },
+        "message": {
+          "chainId": 137,
+          "contents": {
+            "builder": "0x0000000000000000000000191234567890abcdef1234567890abcdef12345678",
+            "maker": "0xdf8b9e8f9ab23f261f6e1b171b7454ae6e46ba76",
+            "makerAmount": 25000000,
+            "metadata": "0x0000000000000000000000000000000000000000000000000000000000000000",
+            "salt": 1765059850123,
+            "side": 0,
+            "signatureType": 3,
+            "signer": "0xdf8b9e8f9ab23f261f6e1b171b7454ae6e46ba76",
+            "takerAmount": 50000000,
+            "timestamp": 1765059850123,
+            "tokenId": "71321045679252212594626385532706912750332728571942532289631379312455583992563"
+          },
+          "name": "DepositWallet",
+          "salt": "0x0000000000000000000000000000000000000000000000000000000000000000",
+          "verifyingContract": "0xdf8b9e8f9ab23f261f6e1b171b7454ae6e46ba76",
+          "version": "1"
+        },
+        "primaryType": "TypedDataSign",
+        "types": {
+          "EIP712Domain": [
+            {
+              "name": "name",
+              "type": "string"
+            },
+            {
+              "name": "version",
+              "type": "string"
+            },
+            {
+              "name": "chainId",
+              "type": "uint256"
+            },
+            {
+              "name": "verifyingContract",
+              "type": "address"
+            }
+          ],
+          "Order": [
+            {
+              "name": "salt",
+              "type": "uint256"
+            },
+            {
+              "name": "maker",
+              "type": "address"
+            },
+            {
+              "name": "signer",
+              "type": "address"
+            },
+            {
+              "name": "tokenId",
+              "type": "uint256"
+            },
+            {
+              "name": "makerAmount",
+              "type": "uint256"
+            },
+            {
+              "name": "takerAmount",
+              "type": "uint256"
+            },
+            {
+              "name": "side",
+              "type": "uint8"
+            },
+            {
+              "name": "signatureType",
+              "type": "uint8"
+            },
+            {
+              "name": "timestamp",
+              "type": "uint256"
+            },
+            {
+              "name": "metadata",
+              "type": "bytes32"
+            },
+            {
+              "name": "builder",
+              "type": "bytes32"
+            }
+          ],
+          "TypedDataSign": [
+            {
+              "name": "contents",
+              "type": "Order"
+            },
+            {
+              "name": "name",
+              "type": "string"
+            },
+            {
+              "name": "version",
+              "type": "string"
+            },
+            {
+              "name": "chainId",
+              "type": "uint256"
+            },
+            {
+              "name": "verifyingContract",
+              "type": "address"
+            },
+            {
+              "name": "salt",
+              "type": "bytes32"
+            }
+          ]
+        }
+      },
+      "wrapped_erc7739_signature": "0xded8eb41985091c917c615c7aff04cc7aa791358273f4821991ea108d6c41d7a3169bee2b3e68a55379958d0dc18cb8da9e0c8879107d2b6ebdc68d42e4d4f7d1b3264e159346253e26a64e00b69032db0e7d32f94628de3e6eecb50304d7af3d2d7d4f31ebfa2c500cea9675129ee0cb3a922f38c6230f7058fce488438c73fac4f726465722875696e743235362073616c742c61646472657373206d616b65722c61646472657373207369676e65722c75696e7432353620746f6b656e49642c75696e74323536206d616b6572416d6f756e742c75696e743235362074616b6572416d6f756e742c75696e743820736964652c75696e7438207369676e6174757265547970652c75696e743235362074696d657374616d702c62797465733332206d657461646174612c62797465733332206275696c6465722900ba"
+    },
+    "owner_address": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+    "owner_private_key": "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"
+  },
+  "fee_engine": {
+    "builder_fee": "0.0625",
+    "fee_rate": "0.02",
+    "max_fee_per_share": "0.0050",
+    "notional": "25.00",
+    "price": "0.50",
+    "reconcile_known_released": "5.1925000000",
+    "reconcile_known_retained": "0",
+    "reconcile_unknown_released": "5.00",
+    "reconcile_unknown_retained": "0.3125000000",
+    "reserved_cash": "25.3125000000",
+    "shares": "50.000000",
+    "venue_fee": "0.2500000000"
+  },
+  "financial_locks": [
+    {
+      "key_i64": -5798166216832953763,
+      "scope": "0xdf8b9e8f9ab23f261f6e1b171b7454ae6e46ba76"
+    },
+    {
+      "key_i64": -3149642936592417977,
+      "scope": "11111111-2222-3333-4444-555555555555"
+    },
+    {
+      "key_i64": -8151809485676115563,
+      "scope": "default-paper-follower"
+    },
+    {
+      "key_i64": 640728724159513305,
+      "scope": "account:fefefefe-dcba-4321-8765-112233445566:11111111-2222-3333-4444-555555555555"
+    }
+  ],
+  "generated_at": "2026-12-06T12:00:00+00:00",
+  "onchain_order_filled": {
+    "builder": "0x0000000000000000000000191234567890abcdef1234567890abcdef12345678",
+    "fee": 100000,
+    "maker": "0x7777777777777777777777777777777777777777",
+    "maker_amount_filled": 25000000,
+    "maker_side": 0,
+    "order_hash": "0xabababababababababababababababababababababababababababababababab",
+    "raw_log": {
+      "address": "0xE111180000d2663C0091e4f400237545B87B996B",
+      "blockHash": "0xefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef",
+      "blockNumber": "0x3b9aca0",
+      "data": "0x00000000000000000000000000000000000000000000000000000000000000009dae480511c4c0cb5d6c7937924c1db5be221e758b7135fec2a1977a1c130af300000000000000000000000000000000000000000000000000000000017d78400000000000000000000000000000000000000000000000000000000002faf08000000000000000000000000000000000000000000000000000000000000186a00000000000000000000000191234567890abcdef1234567890abcdef123456780000000000000000000000000000000000000000000000000000000000000000",
+      "logIndex": "0x5",
+      "topics": [
+        "0xd543adfd945773f1a62f74f0ee55a5e3b9b1a28262980ba90b1a89f2ea84d8ee",
+        "0xabababababababababababababababababababababababababababababababab",
+        "0x0000000000000000000000007777777777777777777777777777777777777777",
+        "0x0000000000000000000000008888888888888888888888888888888888888888"
+      ],
+      "transactionHash": "0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+    },
+    "signal_price": "0.5",
+    "signal_side": "BUY",
+    "signal_size_shares": "50",
+    "signal_usdc_notional": "25",
+    "taker": "0x8888888888888888888888888888888888888888",
+    "taker_amount_filled": 50000000,
+    "token_id": "71321045679252212594626385532706912750332728571942532289631379312455583992563"
+  },
+  "polymarket_raw_amounts": [
+    {
+      "cost": "5.00",
+      "kind": "marketable_buy",
+      "maker_amount": 5000000,
+      "price": "0.50",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 10000000,
+      "tick_size": "0.1"
+    },
+    {
+      "cost": "12.3456",
+      "kind": "marketable_buy",
+      "maker_amount": 12340000,
+      "price": "0.50",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 24680000,
+      "tick_size": "0.1"
+    },
+    {
+      "cost": "100.999",
+      "kind": "marketable_buy",
+      "maker_amount": 100990000,
+      "price": "0.50",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 201980000,
+      "tick_size": "0.1"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 5000000,
+      "price": "0.50",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 10000000,
+      "tick_size": "0.1"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 8670000,
+      "price": "0.50",
+      "side": "BUY",
+      "size": "17.349",
+      "taker_amount": 17340000,
+      "tick_size": "0.1"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 125275000,
+      "price": "0.50",
+      "side": "BUY",
+      "size": "250.555",
+      "taker_amount": 250550000,
+      "tick_size": "0.1"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 10000000,
+      "price": "0.50",
+      "side": "SELL",
+      "size": "10.00",
+      "taker_amount": 5000000,
+      "tick_size": "0.1"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 17340000,
+      "price": "0.50",
+      "side": "SELL",
+      "size": "17.349",
+      "taker_amount": 8670000,
+      "tick_size": "0.1"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 250550000,
+      "price": "0.50",
+      "side": "SELL",
+      "size": "250.555",
+      "taker_amount": 125275000,
+      "tick_size": "0.1"
+    },
+    {
+      "cost": "5.00",
+      "kind": "marketable_buy",
+      "maker_amount": 5000000,
+      "price": "0.525",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 10000000,
+      "tick_size": "0.1"
+    },
+    {
+      "cost": "12.3456",
+      "kind": "marketable_buy",
+      "maker_amount": 12340000,
+      "price": "0.525",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 24680000,
+      "tick_size": "0.1"
+    },
+    {
+      "cost": "100.999",
+      "kind": "marketable_buy",
+      "maker_amount": 100990000,
+      "price": "0.525",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 201980000,
+      "tick_size": "0.1"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 5000000,
+      "price": "0.525",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 10000000,
+      "tick_size": "0.1"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 8670000,
+      "price": "0.525",
+      "side": "BUY",
+      "size": "17.349",
+      "taker_amount": 17340000,
+      "tick_size": "0.1"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 125275000,
+      "price": "0.525",
+      "side": "BUY",
+      "size": "250.555",
+      "taker_amount": 250550000,
+      "tick_size": "0.1"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 10000000,
+      "price": "0.525",
+      "side": "SELL",
+      "size": "10.00",
+      "taker_amount": 6000000,
+      "tick_size": "0.1"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 17340000,
+      "price": "0.525",
+      "side": "SELL",
+      "size": "17.349",
+      "taker_amount": 10404000,
+      "tick_size": "0.1"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 250550000,
+      "price": "0.525",
+      "side": "SELL",
+      "size": "250.555",
+      "taker_amount": 150330000,
+      "tick_size": "0.1"
+    },
+    {
+      "cost": "5.00",
+      "kind": "marketable_buy",
+      "maker_amount": 5000000,
+      "price": "0.335",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 16666000,
+      "tick_size": "0.1"
+    },
+    {
+      "cost": "12.3456",
+      "kind": "marketable_buy",
+      "maker_amount": 12340000,
+      "price": "0.335",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 41133000,
+      "tick_size": "0.1"
+    },
+    {
+      "cost": "100.999",
+      "kind": "marketable_buy",
+      "maker_amount": 100990000,
+      "price": "0.335",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 336633000,
+      "tick_size": "0.1"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 3000000,
+      "price": "0.335",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 10000000,
+      "tick_size": "0.1"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 5202000,
+      "price": "0.335",
+      "side": "BUY",
+      "size": "17.349",
+      "taker_amount": 17340000,
+      "tick_size": "0.1"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 75165000,
+      "price": "0.335",
+      "side": "BUY",
+      "size": "250.555",
+      "taker_amount": 250550000,
+      "tick_size": "0.1"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 10000000,
+      "price": "0.335",
+      "side": "SELL",
+      "size": "10.00",
+      "taker_amount": 4000000,
+      "tick_size": "0.1"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 17340000,
+      "price": "0.335",
+      "side": "SELL",
+      "size": "17.349",
+      "taker_amount": 6936000,
+      "tick_size": "0.1"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 250550000,
+      "price": "0.335",
+      "side": "SELL",
+      "size": "250.555",
+      "taker_amount": 100220000,
+      "tick_size": "0.1"
+    },
+    {
+      "cost": "5.00",
+      "kind": "marketable_buy",
+      "maker_amount": 5000000,
+      "price": "0.7125",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 7142000,
+      "tick_size": "0.1"
+    },
+    {
+      "cost": "12.3456",
+      "kind": "marketable_buy",
+      "maker_amount": 12340000,
+      "price": "0.7125",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 17628000,
+      "tick_size": "0.1"
+    },
+    {
+      "cost": "100.999",
+      "kind": "marketable_buy",
+      "maker_amount": 100990000,
+      "price": "0.7125",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 144271000,
+      "tick_size": "0.1"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 7000000,
+      "price": "0.7125",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 10000000,
+      "tick_size": "0.1"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 12138000,
+      "price": "0.7125",
+      "side": "BUY",
+      "size": "17.349",
+      "taker_amount": 17340000,
+      "tick_size": "0.1"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 175385000,
+      "price": "0.7125",
+      "side": "BUY",
+      "size": "250.555",
+      "taker_amount": 250550000,
+      "tick_size": "0.1"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 10000000,
+      "price": "0.7125",
+      "side": "SELL",
+      "size": "10.00",
+      "taker_amount": 8000000,
+      "tick_size": "0.1"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 17340000,
+      "price": "0.7125",
+      "side": "SELL",
+      "size": "17.349",
+      "taker_amount": 13872000,
+      "tick_size": "0.1"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 250550000,
+      "price": "0.7125",
+      "side": "SELL",
+      "size": "250.555",
+      "taker_amount": 200440000,
+      "tick_size": "0.1"
+    },
+    {
+      "cost": "5.00",
+      "kind": "marketable_buy",
+      "maker_amount": 5000000,
+      "price": "0.1999",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 50000000,
+      "tick_size": "0.1"
+    },
+    {
+      "cost": "12.3456",
+      "kind": "marketable_buy",
+      "maker_amount": 12340000,
+      "price": "0.1999",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 123400000,
+      "tick_size": "0.1"
+    },
+    {
+      "cost": "100.999",
+      "kind": "marketable_buy",
+      "maker_amount": 100990000,
+      "price": "0.1999",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 1009900000,
+      "tick_size": "0.1"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 1000000,
+      "price": "0.1999",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 10000000,
+      "tick_size": "0.1"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 1734000,
+      "price": "0.1999",
+      "side": "BUY",
+      "size": "17.349",
+      "taker_amount": 17340000,
+      "tick_size": "0.1"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 25055000,
+      "price": "0.1999",
+      "side": "BUY",
+      "size": "250.555",
+      "taker_amount": 250550000,
+      "tick_size": "0.1"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 10000000,
+      "price": "0.1999",
+      "side": "SELL",
+      "size": "10.00",
+      "taker_amount": 2000000,
+      "tick_size": "0.1"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 17340000,
+      "price": "0.1999",
+      "side": "SELL",
+      "size": "17.349",
+      "taker_amount": 3468000,
+      "tick_size": "0.1"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 250550000,
+      "price": "0.1999",
+      "side": "SELL",
+      "size": "250.555",
+      "taker_amount": 50110000,
+      "tick_size": "0.1"
+    },
+    {
+      "cost": "5.00",
+      "kind": "marketable_buy",
+      "maker_amount": 5000000,
+      "price": "0.50",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 10000000,
+      "tick_size": "0.01"
+    },
+    {
+      "cost": "12.3456",
+      "kind": "marketable_buy",
+      "maker_amount": 12340000,
+      "price": "0.50",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 24680000,
+      "tick_size": "0.01"
+    },
+    {
+      "cost": "100.999",
+      "kind": "marketable_buy",
+      "maker_amount": 100990000,
+      "price": "0.50",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 201980000,
+      "tick_size": "0.01"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 5000000,
+      "price": "0.50",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 10000000,
+      "tick_size": "0.01"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 8670000,
+      "price": "0.50",
+      "side": "BUY",
+      "size": "17.349",
+      "taker_amount": 17340000,
+      "tick_size": "0.01"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 125275000,
+      "price": "0.50",
+      "side": "BUY",
+      "size": "250.555",
+      "taker_amount": 250550000,
+      "tick_size": "0.01"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 10000000,
+      "price": "0.50",
+      "side": "SELL",
+      "size": "10.00",
+      "taker_amount": 5000000,
+      "tick_size": "0.01"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 17340000,
+      "price": "0.50",
+      "side": "SELL",
+      "size": "17.349",
+      "taker_amount": 8670000,
+      "tick_size": "0.01"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 250550000,
+      "price": "0.50",
+      "side": "SELL",
+      "size": "250.555",
+      "taker_amount": 125275000,
+      "tick_size": "0.01"
+    },
+    {
+      "cost": "5.00",
+      "kind": "marketable_buy",
+      "maker_amount": 5000000,
+      "price": "0.525",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 9615300,
+      "tick_size": "0.01"
+    },
+    {
+      "cost": "12.3456",
+      "kind": "marketable_buy",
+      "maker_amount": 12340000,
+      "price": "0.525",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 23730700,
+      "tick_size": "0.01"
+    },
+    {
+      "cost": "100.999",
+      "kind": "marketable_buy",
+      "maker_amount": 100990000,
+      "price": "0.525",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 194211500,
+      "tick_size": "0.01"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 5200000,
+      "price": "0.525",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 10000000,
+      "tick_size": "0.01"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 9016800,
+      "price": "0.525",
+      "side": "BUY",
+      "size": "17.349",
+      "taker_amount": 17340000,
+      "tick_size": "0.01"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 130286000,
+      "price": "0.525",
+      "side": "BUY",
+      "size": "250.555",
+      "taker_amount": 250550000,
+      "tick_size": "0.01"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 10000000,
+      "price": "0.525",
+      "side": "SELL",
+      "size": "10.00",
+      "taker_amount": 5300000,
+      "tick_size": "0.01"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 17340000,
+      "price": "0.525",
+      "side": "SELL",
+      "size": "17.349",
+      "taker_amount": 9190200,
+      "tick_size": "0.01"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 250550000,
+      "price": "0.525",
+      "side": "SELL",
+      "size": "250.555",
+      "taker_amount": 132791500,
+      "tick_size": "0.01"
+    },
+    {
+      "cost": "5.00",
+      "kind": "marketable_buy",
+      "maker_amount": 5000000,
+      "price": "0.335",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 15151500,
+      "tick_size": "0.01"
+    },
+    {
+      "cost": "12.3456",
+      "kind": "marketable_buy",
+      "maker_amount": 12340000,
+      "price": "0.335",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 37393900,
+      "tick_size": "0.01"
+    },
+    {
+      "cost": "100.999",
+      "kind": "marketable_buy",
+      "maker_amount": 100990000,
+      "price": "0.335",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 306030300,
+      "tick_size": "0.01"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 3300000,
+      "price": "0.335",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 10000000,
+      "tick_size": "0.01"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 5722200,
+      "price": "0.335",
+      "side": "BUY",
+      "size": "17.349",
+      "taker_amount": 17340000,
+      "tick_size": "0.01"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 82681500,
+      "price": "0.335",
+      "side": "BUY",
+      "size": "250.555",
+      "taker_amount": 250550000,
+      "tick_size": "0.01"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 10000000,
+      "price": "0.335",
+      "side": "SELL",
+      "size": "10.00",
+      "taker_amount": 3400000,
+      "tick_size": "0.01"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 17340000,
+      "price": "0.335",
+      "side": "SELL",
+      "size": "17.349",
+      "taker_amount": 5895600,
+      "tick_size": "0.01"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 250550000,
+      "price": "0.335",
+      "side": "SELL",
+      "size": "250.555",
+      "taker_amount": 85187000,
+      "tick_size": "0.01"
+    },
+    {
+      "cost": "5.00",
+      "kind": "marketable_buy",
+      "maker_amount": 5000000,
+      "price": "0.7125",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 7042200,
+      "tick_size": "0.01"
+    },
+    {
+      "cost": "12.3456",
+      "kind": "marketable_buy",
+      "maker_amount": 12340000,
+      "price": "0.7125",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 17380200,
+      "tick_size": "0.01"
+    },
+    {
+      "cost": "100.999",
+      "kind": "marketable_buy",
+      "maker_amount": 100990000,
+      "price": "0.7125",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 142239400,
+      "tick_size": "0.01"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 7100000,
+      "price": "0.7125",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 10000000,
+      "tick_size": "0.01"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 12311400,
+      "price": "0.7125",
+      "side": "BUY",
+      "size": "17.349",
+      "taker_amount": 17340000,
+      "tick_size": "0.01"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 177890500,
+      "price": "0.7125",
+      "side": "BUY",
+      "size": "250.555",
+      "taker_amount": 250550000,
+      "tick_size": "0.01"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 10000000,
+      "price": "0.7125",
+      "side": "SELL",
+      "size": "10.00",
+      "taker_amount": 7200000,
+      "tick_size": "0.01"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 17340000,
+      "price": "0.7125",
+      "side": "SELL",
+      "size": "17.349",
+      "taker_amount": 12484800,
+      "tick_size": "0.01"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 250550000,
+      "price": "0.7125",
+      "side": "SELL",
+      "size": "250.555",
+      "taker_amount": 180396000,
+      "tick_size": "0.01"
+    },
+    {
+      "cost": "5.00",
+      "kind": "marketable_buy",
+      "maker_amount": 5000000,
+      "price": "0.1999",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 26315700,
+      "tick_size": "0.01"
+    },
+    {
+      "cost": "12.3456",
+      "kind": "marketable_buy",
+      "maker_amount": 12340000,
+      "price": "0.1999",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 64947300,
+      "tick_size": "0.01"
+    },
+    {
+      "cost": "100.999",
+      "kind": "marketable_buy",
+      "maker_amount": 100990000,
+      "price": "0.1999",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 531526300,
+      "tick_size": "0.01"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 1900000,
+      "price": "0.1999",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 10000000,
+      "tick_size": "0.01"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 3294600,
+      "price": "0.1999",
+      "side": "BUY",
+      "size": "17.349",
+      "taker_amount": 17340000,
+      "tick_size": "0.01"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 47604500,
+      "price": "0.1999",
+      "side": "BUY",
+      "size": "250.555",
+      "taker_amount": 250550000,
+      "tick_size": "0.01"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 10000000,
+      "price": "0.1999",
+      "side": "SELL",
+      "size": "10.00",
+      "taker_amount": 2000000,
+      "tick_size": "0.01"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 17340000,
+      "price": "0.1999",
+      "side": "SELL",
+      "size": "17.349",
+      "taker_amount": 3468000,
+      "tick_size": "0.01"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 250550000,
+      "price": "0.1999",
+      "side": "SELL",
+      "size": "250.555",
+      "taker_amount": 50110000,
+      "tick_size": "0.01"
+    },
+    {
+      "cost": "5.00",
+      "kind": "marketable_buy",
+      "maker_amount": 5000000,
+      "price": "0.50",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 10000000,
+      "tick_size": "0.005"
+    },
+    {
+      "cost": "12.3456",
+      "kind": "marketable_buy",
+      "maker_amount": 12340000,
+      "price": "0.50",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 24680000,
+      "tick_size": "0.005"
+    },
+    {
+      "cost": "100.999",
+      "kind": "marketable_buy",
+      "maker_amount": 100990000,
+      "price": "0.50",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 201980000,
+      "tick_size": "0.005"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 5000000,
+      "price": "0.50",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 10000000,
+      "tick_size": "0.005"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 8670000,
+      "price": "0.50",
+      "side": "BUY",
+      "size": "17.349",
+      "taker_amount": 17340000,
+      "tick_size": "0.005"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 125275000,
+      "price": "0.50",
+      "side": "BUY",
+      "size": "250.555",
+      "taker_amount": 250550000,
+      "tick_size": "0.005"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 10000000,
+      "price": "0.50",
+      "side": "SELL",
+      "size": "10.00",
+      "taker_amount": 5000000,
+      "tick_size": "0.005"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 17340000,
+      "price": "0.50",
+      "side": "SELL",
+      "size": "17.349",
+      "taker_amount": 8670000,
+      "tick_size": "0.005"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 250550000,
+      "price": "0.50",
+      "side": "SELL",
+      "size": "250.555",
+      "taker_amount": 125275000,
+      "tick_size": "0.005"
+    },
+    {
+      "cost": "5.00",
+      "kind": "marketable_buy",
+      "maker_amount": 5000000,
+      "price": "0.525",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 9523800,
+      "tick_size": "0.005"
+    },
+    {
+      "cost": "12.3456",
+      "kind": "marketable_buy",
+      "maker_amount": 12340000,
+      "price": "0.525",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 23504760,
+      "tick_size": "0.005"
+    },
+    {
+      "cost": "100.999",
+      "kind": "marketable_buy",
+      "maker_amount": 100990000,
+      "price": "0.525",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 192361900,
+      "tick_size": "0.005"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 5250000,
+      "price": "0.525",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 10000000,
+      "tick_size": "0.005"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 9103500,
+      "price": "0.525",
+      "side": "BUY",
+      "size": "17.349",
+      "taker_amount": 17340000,
+      "tick_size": "0.005"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 131538750,
+      "price": "0.525",
+      "side": "BUY",
+      "size": "250.555",
+      "taker_amount": 250550000,
+      "tick_size": "0.005"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 10000000,
+      "price": "0.525",
+      "side": "SELL",
+      "size": "10.00",
+      "taker_amount": 5250000,
+      "tick_size": "0.005"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 17340000,
+      "price": "0.525",
+      "side": "SELL",
+      "size": "17.349",
+      "taker_amount": 9103500,
+      "tick_size": "0.005"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 250550000,
+      "price": "0.525",
+      "side": "SELL",
+      "size": "250.555",
+      "taker_amount": 131538750,
+      "tick_size": "0.005"
+    },
+    {
+      "cost": "5.00",
+      "kind": "marketable_buy",
+      "maker_amount": 5000000,
+      "price": "0.335",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 14925370,
+      "tick_size": "0.005"
+    },
+    {
+      "cost": "12.3456",
+      "kind": "marketable_buy",
+      "maker_amount": 12340000,
+      "price": "0.335",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 36835820,
+      "tick_size": "0.005"
+    },
+    {
+      "cost": "100.999",
+      "kind": "marketable_buy",
+      "maker_amount": 100990000,
+      "price": "0.335",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 301462680,
+      "tick_size": "0.005"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 3350000,
+      "price": "0.335",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 10000000,
+      "tick_size": "0.005"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 5808900,
+      "price": "0.335",
+      "side": "BUY",
+      "size": "17.349",
+      "taker_amount": 17340000,
+      "tick_size": "0.005"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 83934250,
+      "price": "0.335",
+      "side": "BUY",
+      "size": "250.555",
+      "taker_amount": 250550000,
+      "tick_size": "0.005"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 10000000,
+      "price": "0.335",
+      "side": "SELL",
+      "size": "10.00",
+      "taker_amount": 3350000,
+      "tick_size": "0.005"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 17340000,
+      "price": "0.335",
+      "side": "SELL",
+      "size": "17.349",
+      "taker_amount": 5808900,
+      "tick_size": "0.005"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 250550000,
+      "price": "0.335",
+      "side": "SELL",
+      "size": "250.555",
+      "taker_amount": 83934250,
+      "tick_size": "0.005"
+    },
+    {
+      "cost": "5.00",
+      "kind": "marketable_buy",
+      "maker_amount": 5000000,
+      "price": "0.7125",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 7042250,
+      "tick_size": "0.005"
+    },
+    {
+      "cost": "12.3456",
+      "kind": "marketable_buy",
+      "maker_amount": 12340000,
+      "price": "0.7125",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 17380280,
+      "tick_size": "0.005"
+    },
+    {
+      "cost": "100.999",
+      "kind": "marketable_buy",
+      "maker_amount": 100990000,
+      "price": "0.7125",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 142239430,
+      "tick_size": "0.005"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 7100000,
+      "price": "0.7125",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 10000000,
+      "tick_size": "0.005"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 12311400,
+      "price": "0.7125",
+      "side": "BUY",
+      "size": "17.349",
+      "taker_amount": 17340000,
+      "tick_size": "0.005"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 177890500,
+      "price": "0.7125",
+      "side": "BUY",
+      "size": "250.555",
+      "taker_amount": 250550000,
+      "tick_size": "0.005"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 10000000,
+      "price": "0.7125",
+      "side": "SELL",
+      "size": "10.00",
+      "taker_amount": 7150000,
+      "tick_size": "0.005"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 17340000,
+      "price": "0.7125",
+      "side": "SELL",
+      "size": "17.349",
+      "taker_amount": 12398100,
+      "tick_size": "0.005"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 250550000,
+      "price": "0.7125",
+      "side": "SELL",
+      "size": "250.555",
+      "taker_amount": 179143250,
+      "tick_size": "0.005"
+    },
+    {
+      "cost": "5.00",
+      "kind": "marketable_buy",
+      "maker_amount": 5000000,
+      "price": "0.1999",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 25641020,
+      "tick_size": "0.005"
+    },
+    {
+      "cost": "12.3456",
+      "kind": "marketable_buy",
+      "maker_amount": 12340000,
+      "price": "0.1999",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 63282050,
+      "tick_size": "0.005"
+    },
+    {
+      "cost": "100.999",
+      "kind": "marketable_buy",
+      "maker_amount": 100990000,
+      "price": "0.1999",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 517897430,
+      "tick_size": "0.005"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 1950000,
+      "price": "0.1999",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 10000000,
+      "tick_size": "0.005"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 3381300,
+      "price": "0.1999",
+      "side": "BUY",
+      "size": "17.349",
+      "taker_amount": 17340000,
+      "tick_size": "0.005"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 48857250,
+      "price": "0.1999",
+      "side": "BUY",
+      "size": "250.555",
+      "taker_amount": 250550000,
+      "tick_size": "0.005"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 10000000,
+      "price": "0.1999",
+      "side": "SELL",
+      "size": "10.00",
+      "taker_amount": 2000000,
+      "tick_size": "0.005"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 17340000,
+      "price": "0.1999",
+      "side": "SELL",
+      "size": "17.349",
+      "taker_amount": 3468000,
+      "tick_size": "0.005"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 250550000,
+      "price": "0.1999",
+      "side": "SELL",
+      "size": "250.555",
+      "taker_amount": 50110000,
+      "tick_size": "0.005"
+    },
+    {
+      "cost": "5.00",
+      "kind": "marketable_buy",
+      "maker_amount": 5000000,
+      "price": "0.50",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 10000000,
+      "tick_size": "0.0025"
+    },
+    {
+      "cost": "12.3456",
+      "kind": "marketable_buy",
+      "maker_amount": 12340000,
+      "price": "0.50",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 24680000,
+      "tick_size": "0.0025"
+    },
+    {
+      "cost": "100.999",
+      "kind": "marketable_buy",
+      "maker_amount": 100990000,
+      "price": "0.50",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 201980000,
+      "tick_size": "0.0025"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 5000000,
+      "price": "0.50",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 10000000,
+      "tick_size": "0.0025"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 8670000,
+      "price": "0.50",
+      "side": "BUY",
+      "size": "17.349",
+      "taker_amount": 17340000,
+      "tick_size": "0.0025"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 125275000,
+      "price": "0.50",
+      "side": "BUY",
+      "size": "250.555",
+      "taker_amount": 250550000,
+      "tick_size": "0.0025"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 10000000,
+      "price": "0.50",
+      "side": "SELL",
+      "size": "10.00",
+      "taker_amount": 5000000,
+      "tick_size": "0.0025"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 17340000,
+      "price": "0.50",
+      "side": "SELL",
+      "size": "17.349",
+      "taker_amount": 8670000,
+      "tick_size": "0.0025"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 250550000,
+      "price": "0.50",
+      "side": "SELL",
+      "size": "250.555",
+      "taker_amount": 125275000,
+      "tick_size": "0.0025"
+    },
+    {
+      "cost": "5.00",
+      "kind": "marketable_buy",
+      "maker_amount": 5000000,
+      "price": "0.525",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 9523809,
+      "tick_size": "0.0025"
+    },
+    {
+      "cost": "12.3456",
+      "kind": "marketable_buy",
+      "maker_amount": 12340000,
+      "price": "0.525",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 23504761,
+      "tick_size": "0.0025"
+    },
+    {
+      "cost": "100.999",
+      "kind": "marketable_buy",
+      "maker_amount": 100990000,
+      "price": "0.525",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 192361904,
+      "tick_size": "0.0025"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 5250000,
+      "price": "0.525",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 10000000,
+      "tick_size": "0.0025"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 9103500,
+      "price": "0.525",
+      "side": "BUY",
+      "size": "17.349",
+      "taker_amount": 17340000,
+      "tick_size": "0.0025"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 131538750,
+      "price": "0.525",
+      "side": "BUY",
+      "size": "250.555",
+      "taker_amount": 250550000,
+      "tick_size": "0.0025"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 10000000,
+      "price": "0.525",
+      "side": "SELL",
+      "size": "10.00",
+      "taker_amount": 5250000,
+      "tick_size": "0.0025"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 17340000,
+      "price": "0.525",
+      "side": "SELL",
+      "size": "17.349",
+      "taker_amount": 9103500,
+      "tick_size": "0.0025"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 250550000,
+      "price": "0.525",
+      "side": "SELL",
+      "size": "250.555",
+      "taker_amount": 131538750,
+      "tick_size": "0.0025"
+    },
+    {
+      "cost": "5.00",
+      "kind": "marketable_buy",
+      "maker_amount": 5000000,
+      "price": "0.335",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 14925373,
+      "tick_size": "0.0025"
+    },
+    {
+      "cost": "12.3456",
+      "kind": "marketable_buy",
+      "maker_amount": 12340000,
+      "price": "0.335",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 36835820,
+      "tick_size": "0.0025"
+    },
+    {
+      "cost": "100.999",
+      "kind": "marketable_buy",
+      "maker_amount": 100990000,
+      "price": "0.335",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 301462686,
+      "tick_size": "0.0025"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 3350000,
+      "price": "0.335",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 10000000,
+      "tick_size": "0.0025"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 5808900,
+      "price": "0.335",
+      "side": "BUY",
+      "size": "17.349",
+      "taker_amount": 17340000,
+      "tick_size": "0.0025"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 83934250,
+      "price": "0.335",
+      "side": "BUY",
+      "size": "250.555",
+      "taker_amount": 250550000,
+      "tick_size": "0.0025"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 10000000,
+      "price": "0.335",
+      "side": "SELL",
+      "size": "10.00",
+      "taker_amount": 3350000,
+      "tick_size": "0.0025"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 17340000,
+      "price": "0.335",
+      "side": "SELL",
+      "size": "17.349",
+      "taker_amount": 5808900,
+      "tick_size": "0.0025"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 250550000,
+      "price": "0.335",
+      "side": "SELL",
+      "size": "250.555",
+      "taker_amount": 83934250,
+      "tick_size": "0.0025"
+    },
+    {
+      "cost": "5.00",
+      "kind": "marketable_buy",
+      "maker_amount": 5000000,
+      "price": "0.7125",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 7017543,
+      "tick_size": "0.0025"
+    },
+    {
+      "cost": "12.3456",
+      "kind": "marketable_buy",
+      "maker_amount": 12340000,
+      "price": "0.7125",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 17319298,
+      "tick_size": "0.0025"
+    },
+    {
+      "cost": "100.999",
+      "kind": "marketable_buy",
+      "maker_amount": 100990000,
+      "price": "0.7125",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 141740350,
+      "tick_size": "0.0025"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 7125000,
+      "price": "0.7125",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 10000000,
+      "tick_size": "0.0025"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 12354750,
+      "price": "0.7125",
+      "side": "BUY",
+      "size": "17.349",
+      "taker_amount": 17340000,
+      "tick_size": "0.0025"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 178516875,
+      "price": "0.7125",
+      "side": "BUY",
+      "size": "250.555",
+      "taker_amount": 250550000,
+      "tick_size": "0.0025"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 10000000,
+      "price": "0.7125",
+      "side": "SELL",
+      "size": "10.00",
+      "taker_amount": 7125000,
+      "tick_size": "0.0025"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 17340000,
+      "price": "0.7125",
+      "side": "SELL",
+      "size": "17.349",
+      "taker_amount": 12354750,
+      "tick_size": "0.0025"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 250550000,
+      "price": "0.7125",
+      "side": "SELL",
+      "size": "250.555",
+      "taker_amount": 178516875,
+      "tick_size": "0.0025"
+    },
+    {
+      "cost": "5.00",
+      "kind": "marketable_buy",
+      "maker_amount": 5000000,
+      "price": "0.1999",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 25316455,
+      "tick_size": "0.0025"
+    },
+    {
+      "cost": "12.3456",
+      "kind": "marketable_buy",
+      "maker_amount": 12340000,
+      "price": "0.1999",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 62481012,
+      "tick_size": "0.0025"
+    },
+    {
+      "cost": "100.999",
+      "kind": "marketable_buy",
+      "maker_amount": 100990000,
+      "price": "0.1999",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 511341772,
+      "tick_size": "0.0025"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 1975000,
+      "price": "0.1999",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 10000000,
+      "tick_size": "0.0025"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 3424650,
+      "price": "0.1999",
+      "side": "BUY",
+      "size": "17.349",
+      "taker_amount": 17340000,
+      "tick_size": "0.0025"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 49483625,
+      "price": "0.1999",
+      "side": "BUY",
+      "size": "250.555",
+      "taker_amount": 250550000,
+      "tick_size": "0.0025"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 10000000,
+      "price": "0.1999",
+      "side": "SELL",
+      "size": "10.00",
+      "taker_amount": 2000000,
+      "tick_size": "0.0025"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 17340000,
+      "price": "0.1999",
+      "side": "SELL",
+      "size": "17.349",
+      "taker_amount": 3468000,
+      "tick_size": "0.0025"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 250550000,
+      "price": "0.1999",
+      "side": "SELL",
+      "size": "250.555",
+      "taker_amount": 50110000,
+      "tick_size": "0.0025"
+    },
+    {
+      "cost": "5.00",
+      "kind": "marketable_buy",
+      "maker_amount": 5000000,
+      "price": "0.50",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 10000000,
+      "tick_size": "0.001"
+    },
+    {
+      "cost": "12.3456",
+      "kind": "marketable_buy",
+      "maker_amount": 12340000,
+      "price": "0.50",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 24680000,
+      "tick_size": "0.001"
+    },
+    {
+      "cost": "100.999",
+      "kind": "marketable_buy",
+      "maker_amount": 100990000,
+      "price": "0.50",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 201980000,
+      "tick_size": "0.001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 5000000,
+      "price": "0.50",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 10000000,
+      "tick_size": "0.001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 8670000,
+      "price": "0.50",
+      "side": "BUY",
+      "size": "17.349",
+      "taker_amount": 17340000,
+      "tick_size": "0.001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 125275000,
+      "price": "0.50",
+      "side": "BUY",
+      "size": "250.555",
+      "taker_amount": 250550000,
+      "tick_size": "0.001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 10000000,
+      "price": "0.50",
+      "side": "SELL",
+      "size": "10.00",
+      "taker_amount": 5000000,
+      "tick_size": "0.001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 17340000,
+      "price": "0.50",
+      "side": "SELL",
+      "size": "17.349",
+      "taker_amount": 8670000,
+      "tick_size": "0.001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 250550000,
+      "price": "0.50",
+      "side": "SELL",
+      "size": "250.555",
+      "taker_amount": 125275000,
+      "tick_size": "0.001"
+    },
+    {
+      "cost": "5.00",
+      "kind": "marketable_buy",
+      "maker_amount": 5000000,
+      "price": "0.525",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 9523800,
+      "tick_size": "0.001"
+    },
+    {
+      "cost": "12.3456",
+      "kind": "marketable_buy",
+      "maker_amount": 12340000,
+      "price": "0.525",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 23504760,
+      "tick_size": "0.001"
+    },
+    {
+      "cost": "100.999",
+      "kind": "marketable_buy",
+      "maker_amount": 100990000,
+      "price": "0.525",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 192361900,
+      "tick_size": "0.001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 5250000,
+      "price": "0.525",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 10000000,
+      "tick_size": "0.001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 9103500,
+      "price": "0.525",
+      "side": "BUY",
+      "size": "17.349",
+      "taker_amount": 17340000,
+      "tick_size": "0.001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 131538750,
+      "price": "0.525",
+      "side": "BUY",
+      "size": "250.555",
+      "taker_amount": 250550000,
+      "tick_size": "0.001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 10000000,
+      "price": "0.525",
+      "side": "SELL",
+      "size": "10.00",
+      "taker_amount": 5250000,
+      "tick_size": "0.001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 17340000,
+      "price": "0.525",
+      "side": "SELL",
+      "size": "17.349",
+      "taker_amount": 9103500,
+      "tick_size": "0.001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 250550000,
+      "price": "0.525",
+      "side": "SELL",
+      "size": "250.555",
+      "taker_amount": 131538750,
+      "tick_size": "0.001"
+    },
+    {
+      "cost": "5.00",
+      "kind": "marketable_buy",
+      "maker_amount": 5000000,
+      "price": "0.335",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 14925370,
+      "tick_size": "0.001"
+    },
+    {
+      "cost": "12.3456",
+      "kind": "marketable_buy",
+      "maker_amount": 12340000,
+      "price": "0.335",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 36835820,
+      "tick_size": "0.001"
+    },
+    {
+      "cost": "100.999",
+      "kind": "marketable_buy",
+      "maker_amount": 100990000,
+      "price": "0.335",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 301462680,
+      "tick_size": "0.001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 3350000,
+      "price": "0.335",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 10000000,
+      "tick_size": "0.001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 5808900,
+      "price": "0.335",
+      "side": "BUY",
+      "size": "17.349",
+      "taker_amount": 17340000,
+      "tick_size": "0.001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 83934250,
+      "price": "0.335",
+      "side": "BUY",
+      "size": "250.555",
+      "taker_amount": 250550000,
+      "tick_size": "0.001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 10000000,
+      "price": "0.335",
+      "side": "SELL",
+      "size": "10.00",
+      "taker_amount": 3350000,
+      "tick_size": "0.001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 17340000,
+      "price": "0.335",
+      "side": "SELL",
+      "size": "17.349",
+      "taker_amount": 5808900,
+      "tick_size": "0.001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 250550000,
+      "price": "0.335",
+      "side": "SELL",
+      "size": "250.555",
+      "taker_amount": 83934250,
+      "tick_size": "0.001"
+    },
+    {
+      "cost": "5.00",
+      "kind": "marketable_buy",
+      "maker_amount": 5000000,
+      "price": "0.7125",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 7022470,
+      "tick_size": "0.001"
+    },
+    {
+      "cost": "12.3456",
+      "kind": "marketable_buy",
+      "maker_amount": 12340000,
+      "price": "0.7125",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 17331460,
+      "tick_size": "0.001"
+    },
+    {
+      "cost": "100.999",
+      "kind": "marketable_buy",
+      "maker_amount": 100990000,
+      "price": "0.7125",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 141839880,
+      "tick_size": "0.001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 7120000,
+      "price": "0.7125",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 10000000,
+      "tick_size": "0.001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 12346080,
+      "price": "0.7125",
+      "side": "BUY",
+      "size": "17.349",
+      "taker_amount": 17340000,
+      "tick_size": "0.001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 178391600,
+      "price": "0.7125",
+      "side": "BUY",
+      "size": "250.555",
+      "taker_amount": 250550000,
+      "tick_size": "0.001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 10000000,
+      "price": "0.7125",
+      "side": "SELL",
+      "size": "10.00",
+      "taker_amount": 7130000,
+      "tick_size": "0.001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 17340000,
+      "price": "0.7125",
+      "side": "SELL",
+      "size": "17.349",
+      "taker_amount": 12363420,
+      "tick_size": "0.001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 250550000,
+      "price": "0.7125",
+      "side": "SELL",
+      "size": "250.555",
+      "taker_amount": 178642150,
+      "tick_size": "0.001"
+    },
+    {
+      "cost": "5.00",
+      "kind": "marketable_buy",
+      "maker_amount": 5000000,
+      "price": "0.1999",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 25125620,
+      "tick_size": "0.001"
+    },
+    {
+      "cost": "12.3456",
+      "kind": "marketable_buy",
+      "maker_amount": 12340000,
+      "price": "0.1999",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 62010050,
+      "tick_size": "0.001"
+    },
+    {
+      "cost": "100.999",
+      "kind": "marketable_buy",
+      "maker_amount": 100990000,
+      "price": "0.1999",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 507487430,
+      "tick_size": "0.001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 1990000,
+      "price": "0.1999",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 10000000,
+      "tick_size": "0.001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 3450660,
+      "price": "0.1999",
+      "side": "BUY",
+      "size": "17.349",
+      "taker_amount": 17340000,
+      "tick_size": "0.001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 49859450,
+      "price": "0.1999",
+      "side": "BUY",
+      "size": "250.555",
+      "taker_amount": 250550000,
+      "tick_size": "0.001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 10000000,
+      "price": "0.1999",
+      "side": "SELL",
+      "size": "10.00",
+      "taker_amount": 2000000,
+      "tick_size": "0.001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 17340000,
+      "price": "0.1999",
+      "side": "SELL",
+      "size": "17.349",
+      "taker_amount": 3468000,
+      "tick_size": "0.001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 250550000,
+      "price": "0.1999",
+      "side": "SELL",
+      "size": "250.555",
+      "taker_amount": 50110000,
+      "tick_size": "0.001"
+    },
+    {
+      "cost": "5.00",
+      "kind": "marketable_buy",
+      "maker_amount": 5000000,
+      "price": "0.50",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 10000000,
+      "tick_size": "0.0001"
+    },
+    {
+      "cost": "12.3456",
+      "kind": "marketable_buy",
+      "maker_amount": 12340000,
+      "price": "0.50",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 24680000,
+      "tick_size": "0.0001"
+    },
+    {
+      "cost": "100.999",
+      "kind": "marketable_buy",
+      "maker_amount": 100990000,
+      "price": "0.50",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 201980000,
+      "tick_size": "0.0001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 5000000,
+      "price": "0.50",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 10000000,
+      "tick_size": "0.0001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 8670000,
+      "price": "0.50",
+      "side": "BUY",
+      "size": "17.349",
+      "taker_amount": 17340000,
+      "tick_size": "0.0001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 125275000,
+      "price": "0.50",
+      "side": "BUY",
+      "size": "250.555",
+      "taker_amount": 250550000,
+      "tick_size": "0.0001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 10000000,
+      "price": "0.50",
+      "side": "SELL",
+      "size": "10.00",
+      "taker_amount": 5000000,
+      "tick_size": "0.0001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 17340000,
+      "price": "0.50",
+      "side": "SELL",
+      "size": "17.349",
+      "taker_amount": 8670000,
+      "tick_size": "0.0001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 250550000,
+      "price": "0.50",
+      "side": "SELL",
+      "size": "250.555",
+      "taker_amount": 125275000,
+      "tick_size": "0.0001"
+    },
+    {
+      "cost": "5.00",
+      "kind": "marketable_buy",
+      "maker_amount": 5000000,
+      "price": "0.525",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 9523809,
+      "tick_size": "0.0001"
+    },
+    {
+      "cost": "12.3456",
+      "kind": "marketable_buy",
+      "maker_amount": 12340000,
+      "price": "0.525",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 23504761,
+      "tick_size": "0.0001"
+    },
+    {
+      "cost": "100.999",
+      "kind": "marketable_buy",
+      "maker_amount": 100990000,
+      "price": "0.525",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 192361904,
+      "tick_size": "0.0001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 5250000,
+      "price": "0.525",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 10000000,
+      "tick_size": "0.0001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 9103500,
+      "price": "0.525",
+      "side": "BUY",
+      "size": "17.349",
+      "taker_amount": 17340000,
+      "tick_size": "0.0001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 131538750,
+      "price": "0.525",
+      "side": "BUY",
+      "size": "250.555",
+      "taker_amount": 250550000,
+      "tick_size": "0.0001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 10000000,
+      "price": "0.525",
+      "side": "SELL",
+      "size": "10.00",
+      "taker_amount": 5250000,
+      "tick_size": "0.0001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 17340000,
+      "price": "0.525",
+      "side": "SELL",
+      "size": "17.349",
+      "taker_amount": 9103500,
+      "tick_size": "0.0001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 250550000,
+      "price": "0.525",
+      "side": "SELL",
+      "size": "250.555",
+      "taker_amount": 131538750,
+      "tick_size": "0.0001"
+    },
+    {
+      "cost": "5.00",
+      "kind": "marketable_buy",
+      "maker_amount": 5000000,
+      "price": "0.335",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 14925373,
+      "tick_size": "0.0001"
+    },
+    {
+      "cost": "12.3456",
+      "kind": "marketable_buy",
+      "maker_amount": 12340000,
+      "price": "0.335",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 36835820,
+      "tick_size": "0.0001"
+    },
+    {
+      "cost": "100.999",
+      "kind": "marketable_buy",
+      "maker_amount": 100990000,
+      "price": "0.335",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 301462686,
+      "tick_size": "0.0001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 3350000,
+      "price": "0.335",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 10000000,
+      "tick_size": "0.0001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 5808900,
+      "price": "0.335",
+      "side": "BUY",
+      "size": "17.349",
+      "taker_amount": 17340000,
+      "tick_size": "0.0001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 83934250,
+      "price": "0.335",
+      "side": "BUY",
+      "size": "250.555",
+      "taker_amount": 250550000,
+      "tick_size": "0.0001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 10000000,
+      "price": "0.335",
+      "side": "SELL",
+      "size": "10.00",
+      "taker_amount": 3350000,
+      "tick_size": "0.0001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 17340000,
+      "price": "0.335",
+      "side": "SELL",
+      "size": "17.349",
+      "taker_amount": 5808900,
+      "tick_size": "0.0001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 250550000,
+      "price": "0.335",
+      "side": "SELL",
+      "size": "250.555",
+      "taker_amount": 83934250,
+      "tick_size": "0.0001"
+    },
+    {
+      "cost": "5.00",
+      "kind": "marketable_buy",
+      "maker_amount": 5000000,
+      "price": "0.7125",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 7017543,
+      "tick_size": "0.0001"
+    },
+    {
+      "cost": "12.3456",
+      "kind": "marketable_buy",
+      "maker_amount": 12340000,
+      "price": "0.7125",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 17319298,
+      "tick_size": "0.0001"
+    },
+    {
+      "cost": "100.999",
+      "kind": "marketable_buy",
+      "maker_amount": 100990000,
+      "price": "0.7125",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 141740350,
+      "tick_size": "0.0001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 7125000,
+      "price": "0.7125",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 10000000,
+      "tick_size": "0.0001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 12354750,
+      "price": "0.7125",
+      "side": "BUY",
+      "size": "17.349",
+      "taker_amount": 17340000,
+      "tick_size": "0.0001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 178516875,
+      "price": "0.7125",
+      "side": "BUY",
+      "size": "250.555",
+      "taker_amount": 250550000,
+      "tick_size": "0.0001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 10000000,
+      "price": "0.7125",
+      "side": "SELL",
+      "size": "10.00",
+      "taker_amount": 7125000,
+      "tick_size": "0.0001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 17340000,
+      "price": "0.7125",
+      "side": "SELL",
+      "size": "17.349",
+      "taker_amount": 12354750,
+      "tick_size": "0.0001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 250550000,
+      "price": "0.7125",
+      "side": "SELL",
+      "size": "250.555",
+      "taker_amount": 178516875,
+      "tick_size": "0.0001"
+    },
+    {
+      "cost": "5.00",
+      "kind": "marketable_buy",
+      "maker_amount": 5000000,
+      "price": "0.1999",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 25012506,
+      "tick_size": "0.0001"
+    },
+    {
+      "cost": "12.3456",
+      "kind": "marketable_buy",
+      "maker_amount": 12340000,
+      "price": "0.1999",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 61730865,
+      "tick_size": "0.0001"
+    },
+    {
+      "cost": "100.999",
+      "kind": "marketable_buy",
+      "maker_amount": 100990000,
+      "price": "0.1999",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 505202601,
+      "tick_size": "0.0001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 1999000,
+      "price": "0.1999",
+      "side": "BUY",
+      "size": "10.00",
+      "taker_amount": 10000000,
+      "tick_size": "0.0001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 3466266,
+      "price": "0.1999",
+      "side": "BUY",
+      "size": "17.349",
+      "taker_amount": 17340000,
+      "tick_size": "0.0001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_buy",
+      "maker_amount": 50084945,
+      "price": "0.1999",
+      "side": "BUY",
+      "size": "250.555",
+      "taker_amount": 250550000,
+      "tick_size": "0.0001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 10000000,
+      "price": "0.1999",
+      "side": "SELL",
+      "size": "10.00",
+      "taker_amount": 1999000,
+      "tick_size": "0.0001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 17340000,
+      "price": "0.1999",
+      "side": "SELL",
+      "size": "17.349",
+      "taker_amount": 3466266,
+      "tick_size": "0.0001"
+    },
+    {
+      "cost": null,
+      "kind": "shares_sell",
+      "maker_amount": 250550000,
+      "price": "0.1999",
+      "side": "SELL",
+      "size": "250.555",
+      "taker_amount": 50084945,
+      "tick_size": "0.0001"
+    }
+  ],
+  "tick_quantization": [
+    {
+      "error": null,
+      "price": "0.5",
+      "quantized": "0.5",
+      "rounding": "conservative",
+      "side": "BUY",
+      "tick_size": "0.1"
+    },
+    {
+      "error": null,
+      "price": "0.5",
+      "quantized": "0.5",
+      "rounding": "marketable",
+      "side": "BUY",
+      "tick_size": "0.1"
+    },
+    {
+      "error": null,
+      "price": "0.5",
+      "quantized": "0.5",
+      "rounding": "conservative",
+      "side": "SELL",
+      "tick_size": "0.1"
+    },
+    {
+      "error": null,
+      "price": "0.5",
+      "quantized": "0.5",
+      "rounding": "marketable",
+      "side": "SELL",
+      "tick_size": "0.1"
+    },
+    {
+      "error": null,
+      "price": "0.543219",
+      "quantized": "0.5",
+      "rounding": "conservative",
+      "side": "BUY",
+      "tick_size": "0.1"
+    },
+    {
+      "error": null,
+      "price": "0.543219",
+      "quantized": "0.6",
+      "rounding": "marketable",
+      "side": "BUY",
+      "tick_size": "0.1"
+    },
+    {
+      "error": null,
+      "price": "0.543219",
+      "quantized": "0.6",
+      "rounding": "conservative",
+      "side": "SELL",
+      "tick_size": "0.1"
+    },
+    {
+      "error": null,
+      "price": "0.543219",
+      "quantized": "0.5",
+      "rounding": "marketable",
+      "side": "SELL",
+      "tick_size": "0.1"
+    },
+    {
+      "error": "InvalidTickSize",
+      "price": "0.0075",
+      "quantized": null,
+      "rounding": "conservative",
+      "side": "BUY",
+      "tick_size": "0.1"
+    },
+    {
+      "error": null,
+      "price": "0.0075",
+      "quantized": "0.1",
+      "rounding": "marketable",
+      "side": "BUY",
+      "tick_size": "0.1"
+    },
+    {
+      "error": null,
+      "price": "0.0075",
+      "quantized": "0.1",
+      "rounding": "conservative",
+      "side": "SELL",
+      "tick_size": "0.1"
+    },
+    {
+      "error": "InvalidTickSize",
+      "price": "0.0075",
+      "quantized": null,
+      "rounding": "marketable",
+      "side": "SELL",
+      "tick_size": "0.1"
+    },
+    {
+      "error": "InvalidTickSize",
+      "price": "0.0062",
+      "quantized": null,
+      "rounding": "conservative",
+      "side": "BUY",
+      "tick_size": "0.1"
+    },
+    {
+      "error": null,
+      "price": "0.0062",
+      "quantized": "0.1",
+      "rounding": "marketable",
+      "side": "BUY",
+      "tick_size": "0.1"
+    },
+    {
+      "error": null,
+      "price": "0.0062",
+      "quantized": "0.1",
+      "rounding": "conservative",
+      "side": "SELL",
+      "tick_size": "0.1"
+    },
+    {
+      "error": "InvalidTickSize",
+      "price": "0.0062",
+      "quantized": null,
+      "rounding": "marketable",
+      "side": "SELL",
+      "tick_size": "0.1"
+    },
+    {
+      "error": null,
+      "price": "0.9949",
+      "quantized": "0.9",
+      "rounding": "conservative",
+      "side": "BUY",
+      "tick_size": "0.1"
+    },
+    {
+      "error": "InvalidTickSize",
+      "price": "0.9949",
+      "quantized": null,
+      "rounding": "marketable",
+      "side": "BUY",
+      "tick_size": "0.1"
+    },
+    {
+      "error": "InvalidTickSize",
+      "price": "0.9949",
+      "quantized": null,
+      "rounding": "conservative",
+      "side": "SELL",
+      "tick_size": "0.1"
+    },
+    {
+      "error": null,
+      "price": "0.9949",
+      "quantized": "0.9",
+      "rounding": "marketable",
+      "side": "SELL",
+      "tick_size": "0.1"
+    },
+    {
+      "error": null,
+      "price": "0.123456",
+      "quantized": "0.1",
+      "rounding": "conservative",
+      "side": "BUY",
+      "tick_size": "0.1"
+    },
+    {
+      "error": null,
+      "price": "0.123456",
+      "quantized": "0.2",
+      "rounding": "marketable",
+      "side": "BUY",
+      "tick_size": "0.1"
+    },
+    {
+      "error": null,
+      "price": "0.123456",
+      "quantized": "0.2",
+      "rounding": "conservative",
+      "side": "SELL",
+      "tick_size": "0.1"
+    },
+    {
+      "error": null,
+      "price": "0.123456",
+      "quantized": "0.1",
+      "rounding": "marketable",
+      "side": "SELL",
+      "tick_size": "0.1"
+    },
+    {
+      "error": null,
+      "price": "0.333333",
+      "quantized": "0.3",
+      "rounding": "conservative",
+      "side": "BUY",
+      "tick_size": "0.1"
+    },
+    {
+      "error": null,
+      "price": "0.333333",
+      "quantized": "0.4",
+      "rounding": "marketable",
+      "side": "BUY",
+      "tick_size": "0.1"
+    },
+    {
+      "error": null,
+      "price": "0.333333",
+      "quantized": "0.4",
+      "rounding": "conservative",
+      "side": "SELL",
+      "tick_size": "0.1"
+    },
+    {
+      "error": null,
+      "price": "0.333333",
+      "quantized": "0.3",
+      "rounding": "marketable",
+      "side": "SELL",
+      "tick_size": "0.1"
+    },
+    {
+      "error": null,
+      "price": "0.876543",
+      "quantized": "0.8",
+      "rounding": "conservative",
+      "side": "BUY",
+      "tick_size": "0.1"
+    },
+    {
+      "error": null,
+      "price": "0.876543",
+      "quantized": "0.9",
+      "rounding": "marketable",
+      "side": "BUY",
+      "tick_size": "0.1"
+    },
+    {
+      "error": null,
+      "price": "0.876543",
+      "quantized": "0.9",
+      "rounding": "conservative",
+      "side": "SELL",
+      "tick_size": "0.1"
+    },
+    {
+      "error": null,
+      "price": "0.876543",
+      "quantized": "0.8",
+      "rounding": "marketable",
+      "side": "SELL",
+      "tick_size": "0.1"
+    },
+    {
+      "error": null,
+      "price": "0.5",
+      "quantized": "0.5",
+      "rounding": "conservative",
+      "side": "BUY",
+      "tick_size": "0.01"
+    },
+    {
+      "error": null,
+      "price": "0.5",
+      "quantized": "0.5",
+      "rounding": "marketable",
+      "side": "BUY",
+      "tick_size": "0.01"
+    },
+    {
+      "error": null,
+      "price": "0.5",
+      "quantized": "0.5",
+      "rounding": "conservative",
+      "side": "SELL",
+      "tick_size": "0.01"
+    },
+    {
+      "error": null,
+      "price": "0.5",
+      "quantized": "0.5",
+      "rounding": "marketable",
+      "side": "SELL",
+      "tick_size": "0.01"
+    },
+    {
+      "error": null,
+      "price": "0.543219",
+      "quantized": "0.54",
+      "rounding": "conservative",
+      "side": "BUY",
+      "tick_size": "0.01"
+    },
+    {
+      "error": null,
+      "price": "0.543219",
+      "quantized": "0.55",
+      "rounding": "marketable",
+      "side": "BUY",
+      "tick_size": "0.01"
+    },
+    {
+      "error": null,
+      "price": "0.543219",
+      "quantized": "0.55",
+      "rounding": "conservative",
+      "side": "SELL",
+      "tick_size": "0.01"
+    },
+    {
+      "error": null,
+      "price": "0.543219",
+      "quantized": "0.54",
+      "rounding": "marketable",
+      "side": "SELL",
+      "tick_size": "0.01"
+    },
+    {
+      "error": "InvalidTickSize",
+      "price": "0.0075",
+      "quantized": null,
+      "rounding": "conservative",
+      "side": "BUY",
+      "tick_size": "0.01"
+    },
+    {
+      "error": null,
+      "price": "0.0075",
+      "quantized": "0.01",
+      "rounding": "marketable",
+      "side": "BUY",
+      "tick_size": "0.01"
+    },
+    {
+      "error": null,
+      "price": "0.0075",
+      "quantized": "0.01",
+      "rounding": "conservative",
+      "side": "SELL",
+      "tick_size": "0.01"
+    },
+    {
+      "error": "InvalidTickSize",
+      "price": "0.0075",
+      "quantized": null,
+      "rounding": "marketable",
+      "side": "SELL",
+      "tick_size": "0.01"
+    },
+    {
+      "error": "InvalidTickSize",
+      "price": "0.0062",
+      "quantized": null,
+      "rounding": "conservative",
+      "side": "BUY",
+      "tick_size": "0.01"
+    },
+    {
+      "error": null,
+      "price": "0.0062",
+      "quantized": "0.01",
+      "rounding": "marketable",
+      "side": "BUY",
+      "tick_size": "0.01"
+    },
+    {
+      "error": null,
+      "price": "0.0062",
+      "quantized": "0.01",
+      "rounding": "conservative",
+      "side": "SELL",
+      "tick_size": "0.01"
+    },
+    {
+      "error": "InvalidTickSize",
+      "price": "0.0062",
+      "quantized": null,
+      "rounding": "marketable",
+      "side": "SELL",
+      "tick_size": "0.01"
+    },
+    {
+      "error": null,
+      "price": "0.9949",
+      "quantized": "0.99",
+      "rounding": "conservative",
+      "side": "BUY",
+      "tick_size": "0.01"
+    },
+    {
+      "error": "InvalidTickSize",
+      "price": "0.9949",
+      "quantized": null,
+      "rounding": "marketable",
+      "side": "BUY",
+      "tick_size": "0.01"
+    },
+    {
+      "error": "InvalidTickSize",
+      "price": "0.9949",
+      "quantized": null,
+      "rounding": "conservative",
+      "side": "SELL",
+      "tick_size": "0.01"
+    },
+    {
+      "error": null,
+      "price": "0.9949",
+      "quantized": "0.99",
+      "rounding": "marketable",
+      "side": "SELL",
+      "tick_size": "0.01"
+    },
+    {
+      "error": null,
+      "price": "0.123456",
+      "quantized": "0.12",
+      "rounding": "conservative",
+      "side": "BUY",
+      "tick_size": "0.01"
+    },
+    {
+      "error": null,
+      "price": "0.123456",
+      "quantized": "0.13",
+      "rounding": "marketable",
+      "side": "BUY",
+      "tick_size": "0.01"
+    },
+    {
+      "error": null,
+      "price": "0.123456",
+      "quantized": "0.13",
+      "rounding": "conservative",
+      "side": "SELL",
+      "tick_size": "0.01"
+    },
+    {
+      "error": null,
+      "price": "0.123456",
+      "quantized": "0.12",
+      "rounding": "marketable",
+      "side": "SELL",
+      "tick_size": "0.01"
+    },
+    {
+      "error": null,
+      "price": "0.333333",
+      "quantized": "0.33",
+      "rounding": "conservative",
+      "side": "BUY",
+      "tick_size": "0.01"
+    },
+    {
+      "error": null,
+      "price": "0.333333",
+      "quantized": "0.34",
+      "rounding": "marketable",
+      "side": "BUY",
+      "tick_size": "0.01"
+    },
+    {
+      "error": null,
+      "price": "0.333333",
+      "quantized": "0.34",
+      "rounding": "conservative",
+      "side": "SELL",
+      "tick_size": "0.01"
+    },
+    {
+      "error": null,
+      "price": "0.333333",
+      "quantized": "0.33",
+      "rounding": "marketable",
+      "side": "SELL",
+      "tick_size": "0.01"
+    },
+    {
+      "error": null,
+      "price": "0.876543",
+      "quantized": "0.87",
+      "rounding": "conservative",
+      "side": "BUY",
+      "tick_size": "0.01"
+    },
+    {
+      "error": null,
+      "price": "0.876543",
+      "quantized": "0.88",
+      "rounding": "marketable",
+      "side": "BUY",
+      "tick_size": "0.01"
+    },
+    {
+      "error": null,
+      "price": "0.876543",
+      "quantized": "0.88",
+      "rounding": "conservative",
+      "side": "SELL",
+      "tick_size": "0.01"
+    },
+    {
+      "error": null,
+      "price": "0.876543",
+      "quantized": "0.87",
+      "rounding": "marketable",
+      "side": "SELL",
+      "tick_size": "0.01"
+    },
+    {
+      "error": null,
+      "price": "0.5",
+      "quantized": "0.5",
+      "rounding": "conservative",
+      "side": "BUY",
+      "tick_size": "0.005"
+    },
+    {
+      "error": null,
+      "price": "0.5",
+      "quantized": "0.5",
+      "rounding": "marketable",
+      "side": "BUY",
+      "tick_size": "0.005"
+    },
+    {
+      "error": null,
+      "price": "0.5",
+      "quantized": "0.5",
+      "rounding": "conservative",
+      "side": "SELL",
+      "tick_size": "0.005"
+    },
+    {
+      "error": null,
+      "price": "0.5",
+      "quantized": "0.5",
+      "rounding": "marketable",
+      "side": "SELL",
+      "tick_size": "0.005"
+    },
+    {
+      "error": null,
+      "price": "0.543219",
+      "quantized": "0.540",
+      "rounding": "conservative",
+      "side": "BUY",
+      "tick_size": "0.005"
+    },
+    {
+      "error": null,
+      "price": "0.543219",
+      "quantized": "0.545",
+      "rounding": "marketable",
+      "side": "BUY",
+      "tick_size": "0.005"
+    },
+    {
+      "error": null,
+      "price": "0.543219",
+      "quantized": "0.545",
+      "rounding": "conservative",
+      "side": "SELL",
+      "tick_size": "0.005"
+    },
+    {
+      "error": null,
+      "price": "0.543219",
+      "quantized": "0.540",
+      "rounding": "marketable",
+      "side": "SELL",
+      "tick_size": "0.005"
+    },
+    {
+      "error": null,
+      "price": "0.0075",
+      "quantized": "0.005",
+      "rounding": "conservative",
+      "side": "BUY",
+      "tick_size": "0.005"
+    },
+    {
+      "error": null,
+      "price": "0.0075",
+      "quantized": "0.010",
+      "rounding": "marketable",
+      "side": "BUY",
+      "tick_size": "0.005"
+    },
+    {
+      "error": null,
+      "price": "0.0075",
+      "quantized": "0.010",
+      "rounding": "conservative",
+      "side": "SELL",
+      "tick_size": "0.005"
+    },
+    {
+      "error": null,
+      "price": "0.0075",
+      "quantized": "0.005",
+      "rounding": "marketable",
+      "side": "SELL",
+      "tick_size": "0.005"
+    },
+    {
+      "error": null,
+      "price": "0.0062",
+      "quantized": "0.005",
+      "rounding": "conservative",
+      "side": "BUY",
+      "tick_size": "0.005"
+    },
+    {
+      "error": null,
+      "price": "0.0062",
+      "quantized": "0.010",
+      "rounding": "marketable",
+      "side": "BUY",
+      "tick_size": "0.005"
+    },
+    {
+      "error": null,
+      "price": "0.0062",
+      "quantized": "0.010",
+      "rounding": "conservative",
+      "side": "SELL",
+      "tick_size": "0.005"
+    },
+    {
+      "error": null,
+      "price": "0.0062",
+      "quantized": "0.005",
+      "rounding": "marketable",
+      "side": "SELL",
+      "tick_size": "0.005"
+    },
+    {
+      "error": null,
+      "price": "0.9949",
+      "quantized": "0.990",
+      "rounding": "conservative",
+      "side": "BUY",
+      "tick_size": "0.005"
+    },
+    {
+      "error": null,
+      "price": "0.9949",
+      "quantized": "0.995",
+      "rounding": "marketable",
+      "side": "BUY",
+      "tick_size": "0.005"
+    },
+    {
+      "error": null,
+      "price": "0.9949",
+      "quantized": "0.995",
+      "rounding": "conservative",
+      "side": "SELL",
+      "tick_size": "0.005"
+    },
+    {
+      "error": null,
+      "price": "0.9949",
+      "quantized": "0.990",
+      "rounding": "marketable",
+      "side": "SELL",
+      "tick_size": "0.005"
+    },
+    {
+      "error": null,
+      "price": "0.123456",
+      "quantized": "0.120",
+      "rounding": "conservative",
+      "side": "BUY",
+      "tick_size": "0.005"
+    },
+    {
+      "error": null,
+      "price": "0.123456",
+      "quantized": "0.125",
+      "rounding": "marketable",
+      "side": "BUY",
+      "tick_size": "0.005"
+    },
+    {
+      "error": null,
+      "price": "0.123456",
+      "quantized": "0.125",
+      "rounding": "conservative",
+      "side": "SELL",
+      "tick_size": "0.005"
+    },
+    {
+      "error": null,
+      "price": "0.123456",
+      "quantized": "0.120",
+      "rounding": "marketable",
+      "side": "SELL",
+      "tick_size": "0.005"
+    },
+    {
+      "error": null,
+      "price": "0.333333",
+      "quantized": "0.330",
+      "rounding": "conservative",
+      "side": "BUY",
+      "tick_size": "0.005"
+    },
+    {
+      "error": null,
+      "price": "0.333333",
+      "quantized": "0.335",
+      "rounding": "marketable",
+      "side": "BUY",
+      "tick_size": "0.005"
+    },
+    {
+      "error": null,
+      "price": "0.333333",
+      "quantized": "0.335",
+      "rounding": "conservative",
+      "side": "SELL",
+      "tick_size": "0.005"
+    },
+    {
+      "error": null,
+      "price": "0.333333",
+      "quantized": "0.330",
+      "rounding": "marketable",
+      "side": "SELL",
+      "tick_size": "0.005"
+    },
+    {
+      "error": null,
+      "price": "0.876543",
+      "quantized": "0.875",
+      "rounding": "conservative",
+      "side": "BUY",
+      "tick_size": "0.005"
+    },
+    {
+      "error": null,
+      "price": "0.876543",
+      "quantized": "0.880",
+      "rounding": "marketable",
+      "side": "BUY",
+      "tick_size": "0.005"
+    },
+    {
+      "error": null,
+      "price": "0.876543",
+      "quantized": "0.880",
+      "rounding": "conservative",
+      "side": "SELL",
+      "tick_size": "0.005"
+    },
+    {
+      "error": null,
+      "price": "0.876543",
+      "quantized": "0.875",
+      "rounding": "marketable",
+      "side": "SELL",
+      "tick_size": "0.005"
+    },
+    {
+      "error": null,
+      "price": "0.5",
+      "quantized": "0.50",
+      "rounding": "conservative",
+      "side": "BUY",
+      "tick_size": "0.0025"
+    },
+    {
+      "error": null,
+      "price": "0.5",
+      "quantized": "0.50",
+      "rounding": "marketable",
+      "side": "BUY",
+      "tick_size": "0.0025"
+    },
+    {
+      "error": null,
+      "price": "0.5",
+      "quantized": "0.50",
+      "rounding": "conservative",
+      "side": "SELL",
+      "tick_size": "0.0025"
+    },
+    {
+      "error": null,
+      "price": "0.5",
+      "quantized": "0.50",
+      "rounding": "marketable",
+      "side": "SELL",
+      "tick_size": "0.0025"
+    },
+    {
+      "error": null,
+      "price": "0.543219",
+      "quantized": "0.5425",
+      "rounding": "conservative",
+      "side": "BUY",
+      "tick_size": "0.0025"
+    },
+    {
+      "error": null,
+      "price": "0.543219",
+      "quantized": "0.5450",
+      "rounding": "marketable",
+      "side": "BUY",
+      "tick_size": "0.0025"
+    },
+    {
+      "error": null,
+      "price": "0.543219",
+      "quantized": "0.5450",
+      "rounding": "conservative",
+      "side": "SELL",
+      "tick_size": "0.0025"
+    },
+    {
+      "error": null,
+      "price": "0.543219",
+      "quantized": "0.5425",
+      "rounding": "marketable",
+      "side": "SELL",
+      "tick_size": "0.0025"
+    },
+    {
+      "error": null,
+      "price": "0.0075",
+      "quantized": "0.0075",
+      "rounding": "conservative",
+      "side": "BUY",
+      "tick_size": "0.0025"
+    },
+    {
+      "error": null,
+      "price": "0.0075",
+      "quantized": "0.0075",
+      "rounding": "marketable",
+      "side": "BUY",
+      "tick_size": "0.0025"
+    },
+    {
+      "error": null,
+      "price": "0.0075",
+      "quantized": "0.0075",
+      "rounding": "conservative",
+      "side": "SELL",
+      "tick_size": "0.0025"
+    },
+    {
+      "error": null,
+      "price": "0.0075",
+      "quantized": "0.0075",
+      "rounding": "marketable",
+      "side": "SELL",
+      "tick_size": "0.0025"
+    },
+    {
+      "error": null,
+      "price": "0.0062",
+      "quantized": "0.0050",
+      "rounding": "conservative",
+      "side": "BUY",
+      "tick_size": "0.0025"
+    },
+    {
+      "error": null,
+      "price": "0.0062",
+      "quantized": "0.0075",
+      "rounding": "marketable",
+      "side": "BUY",
+      "tick_size": "0.0025"
+    },
+    {
+      "error": null,
+      "price": "0.0062",
+      "quantized": "0.0075",
+      "rounding": "conservative",
+      "side": "SELL",
+      "tick_size": "0.0025"
+    },
+    {
+      "error": null,
+      "price": "0.0062",
+      "quantized": "0.0050",
+      "rounding": "marketable",
+      "side": "SELL",
+      "tick_size": "0.0025"
+    },
+    {
+      "error": null,
+      "price": "0.9949",
+      "quantized": "0.9925",
+      "rounding": "conservative",
+      "side": "BUY",
+      "tick_size": "0.0025"
+    },
+    {
+      "error": null,
+      "price": "0.9949",
+      "quantized": "0.9950",
+      "rounding": "marketable",
+      "side": "BUY",
+      "tick_size": "0.0025"
+    },
+    {
+      "error": null,
+      "price": "0.9949",
+      "quantized": "0.9950",
+      "rounding": "conservative",
+      "side": "SELL",
+      "tick_size": "0.0025"
+    },
+    {
+      "error": null,
+      "price": "0.9949",
+      "quantized": "0.9925",
+      "rounding": "marketable",
+      "side": "SELL",
+      "tick_size": "0.0025"
+    },
+    {
+      "error": null,
+      "price": "0.123456",
+      "quantized": "0.1225",
+      "rounding": "conservative",
+      "side": "BUY",
+      "tick_size": "0.0025"
+    },
+    {
+      "error": null,
+      "price": "0.123456",
+      "quantized": "0.1250",
+      "rounding": "marketable",
+      "side": "BUY",
+      "tick_size": "0.0025"
+    },
+    {
+      "error": null,
+      "price": "0.123456",
+      "quantized": "0.1250",
+      "rounding": "conservative",
+      "side": "SELL",
+      "tick_size": "0.0025"
+    },
+    {
+      "error": null,
+      "price": "0.123456",
+      "quantized": "0.1225",
+      "rounding": "marketable",
+      "side": "SELL",
+      "tick_size": "0.0025"
+    },
+    {
+      "error": null,
+      "price": "0.333333",
+      "quantized": "0.3325",
+      "rounding": "conservative",
+      "side": "BUY",
+      "tick_size": "0.0025"
+    },
+    {
+      "error": null,
+      "price": "0.333333",
+      "quantized": "0.3350",
+      "rounding": "marketable",
+      "side": "BUY",
+      "tick_size": "0.0025"
+    },
+    {
+      "error": null,
+      "price": "0.333333",
+      "quantized": "0.3350",
+      "rounding": "conservative",
+      "side": "SELL",
+      "tick_size": "0.0025"
+    },
+    {
+      "error": null,
+      "price": "0.333333",
+      "quantized": "0.3325",
+      "rounding": "marketable",
+      "side": "SELL",
+      "tick_size": "0.0025"
+    },
+    {
+      "error": null,
+      "price": "0.876543",
+      "quantized": "0.8750",
+      "rounding": "conservative",
+      "side": "BUY",
+      "tick_size": "0.0025"
+    },
+    {
+      "error": null,
+      "price": "0.876543",
+      "quantized": "0.8775",
+      "rounding": "marketable",
+      "side": "BUY",
+      "tick_size": "0.0025"
+    },
+    {
+      "error": null,
+      "price": "0.876543",
+      "quantized": "0.8775",
+      "rounding": "conservative",
+      "side": "SELL",
+      "tick_size": "0.0025"
+    },
+    {
+      "error": null,
+      "price": "0.876543",
+      "quantized": "0.8750",
+      "rounding": "marketable",
+      "side": "SELL",
+      "tick_size": "0.0025"
+    },
+    {
+      "error": null,
+      "price": "0.5",
+      "quantized": "0.5",
+      "rounding": "conservative",
+      "side": "BUY",
+      "tick_size": "0.001"
+    },
+    {
+      "error": null,
+      "price": "0.5",
+      "quantized": "0.5",
+      "rounding": "marketable",
+      "side": "BUY",
+      "tick_size": "0.001"
+    },
+    {
+      "error": null,
+      "price": "0.5",
+      "quantized": "0.5",
+      "rounding": "conservative",
+      "side": "SELL",
+      "tick_size": "0.001"
+    },
+    {
+      "error": null,
+      "price": "0.5",
+      "quantized": "0.5",
+      "rounding": "marketable",
+      "side": "SELL",
+      "tick_size": "0.001"
+    },
+    {
+      "error": null,
+      "price": "0.543219",
+      "quantized": "0.543",
+      "rounding": "conservative",
+      "side": "BUY",
+      "tick_size": "0.001"
+    },
+    {
+      "error": null,
+      "price": "0.543219",
+      "quantized": "0.544",
+      "rounding": "marketable",
+      "side": "BUY",
+      "tick_size": "0.001"
+    },
+    {
+      "error": null,
+      "price": "0.543219",
+      "quantized": "0.544",
+      "rounding": "conservative",
+      "side": "SELL",
+      "tick_size": "0.001"
+    },
+    {
+      "error": null,
+      "price": "0.543219",
+      "quantized": "0.543",
+      "rounding": "marketable",
+      "side": "SELL",
+      "tick_size": "0.001"
+    },
+    {
+      "error": null,
+      "price": "0.0075",
+      "quantized": "0.007",
+      "rounding": "conservative",
+      "side": "BUY",
+      "tick_size": "0.001"
+    },
+    {
+      "error": null,
+      "price": "0.0075",
+      "quantized": "0.008",
+      "rounding": "marketable",
+      "side": "BUY",
+      "tick_size": "0.001"
+    },
+    {
+      "error": null,
+      "price": "0.0075",
+      "quantized": "0.008",
+      "rounding": "conservative",
+      "side": "SELL",
+      "tick_size": "0.001"
+    },
+    {
+      "error": null,
+      "price": "0.0075",
+      "quantized": "0.007",
+      "rounding": "marketable",
+      "side": "SELL",
+      "tick_size": "0.001"
+    },
+    {
+      "error": null,
+      "price": "0.0062",
+      "quantized": "0.006",
+      "rounding": "conservative",
+      "side": "BUY",
+      "tick_size": "0.001"
+    },
+    {
+      "error": null,
+      "price": "0.0062",
+      "quantized": "0.007",
+      "rounding": "marketable",
+      "side": "BUY",
+      "tick_size": "0.001"
+    },
+    {
+      "error": null,
+      "price": "0.0062",
+      "quantized": "0.007",
+      "rounding": "conservative",
+      "side": "SELL",
+      "tick_size": "0.001"
+    },
+    {
+      "error": null,
+      "price": "0.0062",
+      "quantized": "0.006",
+      "rounding": "marketable",
+      "side": "SELL",
+      "tick_size": "0.001"
+    },
+    {
+      "error": null,
+      "price": "0.9949",
+      "quantized": "0.994",
+      "rounding": "conservative",
+      "side": "BUY",
+      "tick_size": "0.001"
+    },
+    {
+      "error": null,
+      "price": "0.9949",
+      "quantized": "0.995",
+      "rounding": "marketable",
+      "side": "BUY",
+      "tick_size": "0.001"
+    },
+    {
+      "error": null,
+      "price": "0.9949",
+      "quantized": "0.995",
+      "rounding": "conservative",
+      "side": "SELL",
+      "tick_size": "0.001"
+    },
+    {
+      "error": null,
+      "price": "0.9949",
+      "quantized": "0.994",
+      "rounding": "marketable",
+      "side": "SELL",
+      "tick_size": "0.001"
+    },
+    {
+      "error": null,
+      "price": "0.123456",
+      "quantized": "0.123",
+      "rounding": "conservative",
+      "side": "BUY",
+      "tick_size": "0.001"
+    },
+    {
+      "error": null,
+      "price": "0.123456",
+      "quantized": "0.124",
+      "rounding": "marketable",
+      "side": "BUY",
+      "tick_size": "0.001"
+    },
+    {
+      "error": null,
+      "price": "0.123456",
+      "quantized": "0.124",
+      "rounding": "conservative",
+      "side": "SELL",
+      "tick_size": "0.001"
+    },
+    {
+      "error": null,
+      "price": "0.123456",
+      "quantized": "0.123",
+      "rounding": "marketable",
+      "side": "SELL",
+      "tick_size": "0.001"
+    },
+    {
+      "error": null,
+      "price": "0.333333",
+      "quantized": "0.333",
+      "rounding": "conservative",
+      "side": "BUY",
+      "tick_size": "0.001"
+    },
+    {
+      "error": null,
+      "price": "0.333333",
+      "quantized": "0.334",
+      "rounding": "marketable",
+      "side": "BUY",
+      "tick_size": "0.001"
+    },
+    {
+      "error": null,
+      "price": "0.333333",
+      "quantized": "0.334",
+      "rounding": "conservative",
+      "side": "SELL",
+      "tick_size": "0.001"
+    },
+    {
+      "error": null,
+      "price": "0.333333",
+      "quantized": "0.333",
+      "rounding": "marketable",
+      "side": "SELL",
+      "tick_size": "0.001"
+    },
+    {
+      "error": null,
+      "price": "0.876543",
+      "quantized": "0.876",
+      "rounding": "conservative",
+      "side": "BUY",
+      "tick_size": "0.001"
+    },
+    {
+      "error": null,
+      "price": "0.876543",
+      "quantized": "0.877",
+      "rounding": "marketable",
+      "side": "BUY",
+      "tick_size": "0.001"
+    },
+    {
+      "error": null,
+      "price": "0.876543",
+      "quantized": "0.877",
+      "rounding": "conservative",
+      "side": "SELL",
+      "tick_size": "0.001"
+    },
+    {
+      "error": null,
+      "price": "0.876543",
+      "quantized": "0.876",
+      "rounding": "marketable",
+      "side": "SELL",
+      "tick_size": "0.001"
+    },
+    {
+      "error": null,
+      "price": "0.5",
+      "quantized": "0.5",
+      "rounding": "conservative",
+      "side": "BUY",
+      "tick_size": "0.0001"
+    },
+    {
+      "error": null,
+      "price": "0.5",
+      "quantized": "0.5",
+      "rounding": "marketable",
+      "side": "BUY",
+      "tick_size": "0.0001"
+    },
+    {
+      "error": null,
+      "price": "0.5",
+      "quantized": "0.5",
+      "rounding": "conservative",
+      "side": "SELL",
+      "tick_size": "0.0001"
+    },
+    {
+      "error": null,
+      "price": "0.5",
+      "quantized": "0.5",
+      "rounding": "marketable",
+      "side": "SELL",
+      "tick_size": "0.0001"
+    },
+    {
+      "error": null,
+      "price": "0.543219",
+      "quantized": "0.5432",
+      "rounding": "conservative",
+      "side": "BUY",
+      "tick_size": "0.0001"
+    },
+    {
+      "error": null,
+      "price": "0.543219",
+      "quantized": "0.5433",
+      "rounding": "marketable",
+      "side": "BUY",
+      "tick_size": "0.0001"
+    },
+    {
+      "error": null,
+      "price": "0.543219",
+      "quantized": "0.5433",
+      "rounding": "conservative",
+      "side": "SELL",
+      "tick_size": "0.0001"
+    },
+    {
+      "error": null,
+      "price": "0.543219",
+      "quantized": "0.5432",
+      "rounding": "marketable",
+      "side": "SELL",
+      "tick_size": "0.0001"
+    },
+    {
+      "error": null,
+      "price": "0.0075",
+      "quantized": "0.0075",
+      "rounding": "conservative",
+      "side": "BUY",
+      "tick_size": "0.0001"
+    },
+    {
+      "error": null,
+      "price": "0.0075",
+      "quantized": "0.0075",
+      "rounding": "marketable",
+      "side": "BUY",
+      "tick_size": "0.0001"
+    },
+    {
+      "error": null,
+      "price": "0.0075",
+      "quantized": "0.0075",
+      "rounding": "conservative",
+      "side": "SELL",
+      "tick_size": "0.0001"
+    },
+    {
+      "error": null,
+      "price": "0.0075",
+      "quantized": "0.0075",
+      "rounding": "marketable",
+      "side": "SELL",
+      "tick_size": "0.0001"
+    },
+    {
+      "error": null,
+      "price": "0.0062",
+      "quantized": "0.0062",
+      "rounding": "conservative",
+      "side": "BUY",
+      "tick_size": "0.0001"
+    },
+    {
+      "error": null,
+      "price": "0.0062",
+      "quantized": "0.0062",
+      "rounding": "marketable",
+      "side": "BUY",
+      "tick_size": "0.0001"
+    },
+    {
+      "error": null,
+      "price": "0.0062",
+      "quantized": "0.0062",
+      "rounding": "conservative",
+      "side": "SELL",
+      "tick_size": "0.0001"
+    },
+    {
+      "error": null,
+      "price": "0.0062",
+      "quantized": "0.0062",
+      "rounding": "marketable",
+      "side": "SELL",
+      "tick_size": "0.0001"
+    },
+    {
+      "error": null,
+      "price": "0.9949",
+      "quantized": "0.9949",
+      "rounding": "conservative",
+      "side": "BUY",
+      "tick_size": "0.0001"
+    },
+    {
+      "error": null,
+      "price": "0.9949",
+      "quantized": "0.9949",
+      "rounding": "marketable",
+      "side": "BUY",
+      "tick_size": "0.0001"
+    },
+    {
+      "error": null,
+      "price": "0.9949",
+      "quantized": "0.9949",
+      "rounding": "conservative",
+      "side": "SELL",
+      "tick_size": "0.0001"
+    },
+    {
+      "error": null,
+      "price": "0.9949",
+      "quantized": "0.9949",
+      "rounding": "marketable",
+      "side": "SELL",
+      "tick_size": "0.0001"
+    },
+    {
+      "error": null,
+      "price": "0.123456",
+      "quantized": "0.1234",
+      "rounding": "conservative",
+      "side": "BUY",
+      "tick_size": "0.0001"
+    },
+    {
+      "error": null,
+      "price": "0.123456",
+      "quantized": "0.1235",
+      "rounding": "marketable",
+      "side": "BUY",
+      "tick_size": "0.0001"
+    },
+    {
+      "error": null,
+      "price": "0.123456",
+      "quantized": "0.1235",
+      "rounding": "conservative",
+      "side": "SELL",
+      "tick_size": "0.0001"
+    },
+    {
+      "error": null,
+      "price": "0.123456",
+      "quantized": "0.1234",
+      "rounding": "marketable",
+      "side": "SELL",
+      "tick_size": "0.0001"
+    },
+    {
+      "error": null,
+      "price": "0.333333",
+      "quantized": "0.3333",
+      "rounding": "conservative",
+      "side": "BUY",
+      "tick_size": "0.0001"
+    },
+    {
+      "error": null,
+      "price": "0.333333",
+      "quantized": "0.3334",
+      "rounding": "marketable",
+      "side": "BUY",
+      "tick_size": "0.0001"
+    },
+    {
+      "error": null,
+      "price": "0.333333",
+      "quantized": "0.3334",
+      "rounding": "conservative",
+      "side": "SELL",
+      "tick_size": "0.0001"
+    },
+    {
+      "error": null,
+      "price": "0.333333",
+      "quantized": "0.3333",
+      "rounding": "marketable",
+      "side": "SELL",
+      "tick_size": "0.0001"
+    },
+    {
+      "error": null,
+      "price": "0.876543",
+      "quantized": "0.8765",
+      "rounding": "conservative",
+      "side": "BUY",
+      "tick_size": "0.0001"
+    },
+    {
+      "error": null,
+      "price": "0.876543",
+      "quantized": "0.8766",
+      "rounding": "marketable",
+      "side": "BUY",
+      "tick_size": "0.0001"
+    },
+    {
+      "error": null,
+      "price": "0.876543",
+      "quantized": "0.8766",
+      "rounding": "conservative",
+      "side": "SELL",
+      "tick_size": "0.0001"
+    },
+    {
+      "error": null,
+      "price": "0.876543",
+      "quantized": "0.8765",
+      "rounding": "marketable",
+      "side": "SELL",
+      "tick_size": "0.0001"
+    }
+  ]
+}

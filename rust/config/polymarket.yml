@@ -1,0 +1,5 @@
+# Polygon HTTP endpoint for balances, receipts and redemptions. An endpoint with a key in its
+# address is a secret: set it in secrets.env as PMCOPY__POLYMARKET__RPC_URL.
+rpc_url: https://polygon-rpc.com
+# Blocks live entries where Polymarket does not allow trading.
+enforce_geoblock: true

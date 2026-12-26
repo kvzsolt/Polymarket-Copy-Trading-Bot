@@ -1,0 +1,5 @@
+# paper: real order books and real leader trades, simulated fills, no key needed.
+# live:  real orders. Start the bot with PMCOPY_ENVIRONMENT=live instead of changing this line.
+trading_mode: paper
+# true stops new orders. Stop-losses go on.
+kill_switch: false
