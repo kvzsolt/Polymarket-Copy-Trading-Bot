@@ -14,6 +14,7 @@ use sqlx::postgres::{PgConnection, PgPool};
 use sqlx::{Acquire, Row};
 use uuid::Uuid;
 
+use crate::domain::orders::OrderIntentKey;
 use crate::error::{BotError, BotResult};
 use crate::policy::codecs::CopyTaskCodec;
 use crate::policy::domain::CopyTask;
@@ -1342,15 +1343,21 @@ impl OrdersAndFillsRepo {
                 BotError::Storage(format!("acquire promotion hashtext lock failed: {e}"))
             })?;
 
-        // Orders from before the fixed-length key are stored under their full identity.
+        // Orders from before the fixed-length key are stored under their full identity, and older
+        // keys do not name the task.
+        let part = |name: &str| request_json.get(name).and_then(Value::as_str).unwrap_or("");
+        let keys_without_task =
+            OrderIntentKey::keys_without_task(part("intent_key"), part("task_id"));
         let existing = sqlx::query(
             "SELECT 1 FROM orders
              WHERE idempotency_key IN ($1, $2::jsonb->>'intent_key')
+                OR (idempotency_key = ANY($3) AND request_json->>'task_id' = $2::jsonb->>'task_id')
              LIMIT 1
              FOR UPDATE",
         )
         .bind(idempotency_key)
         .bind(&request_json)
+        .bind(keys_without_task)
         .fetch_optional(&mut *tx)
         .await
         .map_err(|e| BotError::Storage(format!("query existing order failed: {e}")))?;

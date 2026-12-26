@@ -182,6 +182,17 @@ impl OrderIntentKey {
         hex::encode(Sha256::digest(self.stable_key().as_bytes()))
     }
 
+    /// The two keys of the same order from before the key named the task: the hash and the full
+    /// identity. `intent_key` is a [`Self::stable_key`] of `task_id`.
+    #[must_use]
+    pub fn keys_without_task(intent_key: &str, task_id: &str) -> Vec<String> {
+        intent_key
+            .strip_suffix(task_id)
+            .and_then(|key| key.strip_suffix('|'))
+            .map(|key| vec![hex::encode(Sha256::digest(key.as_bytes())), key.to_owned()])
+            .unwrap_or_default()
+    }
+
     /// Transitional 6-part key (`legacy_stable_key()` without `reason`) checked for backwards-compat dedup.
     pub fn legacy_stable_key(&self) -> String {
         format!(

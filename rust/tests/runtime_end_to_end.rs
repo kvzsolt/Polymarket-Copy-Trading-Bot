@@ -24,7 +24,9 @@ use pmcopy_engine::detection::sqlite_state::{MinedActionObservation, SqliteDetec
 use pmcopy_engine::domain::contracts::{
     CTF_EXCHANGE_V2_ADDRESS, EXCHANGE_V3_ADDRESS, POLYGON_CHAIN_ID,
 };
-use pmcopy_engine::domain::orders::{CanonicalOrderPayload, VenueOrderType};
+use pmcopy_engine::domain::orders::{
+    CanonicalOrderPayload, IntentReason, OrderIntentKey, VenueOrderType,
+};
 use pmcopy_engine::math::units::{Bytes32, EvmAddress, OrderSide, TokenId};
 use pmcopy_engine::policy::domain::{CopyTask, TaskDetectionMode, TaskRunMode, TaskSizingMode};
 use pmcopy_engine::risk::{AccountLossPolicy, SubmissionPurpose};
@@ -2872,4 +2874,40 @@ async fn an_order_stored_under_its_full_identity_is_not_sent_again() {
     };
     assert!(claim(identity, "before the upgrade").await);
     assert!(!claim("fixed-length key", "after the upgrade").await);
+
+    // The key that did not name the trader yet. The other trader of the user may still copy.
+    let order = |task: &str, event: &str| OrderIntentKey {
+        user_id: "account".into(),
+        leader_wallet: "leader".into(),
+        condition_id: "condition".into(),
+        token_id: "token".into(),
+        side: OrderSide::Buy,
+        reason: IntentReason::CopyBuy,
+        source_event_id: event.into(),
+        task_id: task.into(),
+    };
+    let claim = async |key: &str, task: &str, event: &str| {
+        OrdersAndFillsRepo::try_acquire_submission_lock(
+            &pool,
+            key,
+            "account",
+            None,
+            "",
+            "attempt",
+            json!({"intent_key": order(task, event).stable_key(), "task_id": task}),
+        )
+        .await
+        .expect("claim")
+    };
+    for (event, kind) in [("hashed", 0), ("written out", 1)] {
+        let stored = OrderIntentKey::keys_without_task(&order("a", event).stable_key(), "a");
+        assert!(claim(&stored[kind], "a", event).await, "before the upgrade");
+        let now = |task| order(task, event).submission_key();
+        assert!(!claim(&now("a"), "a", event).await, "{event}: sent already");
+        assert!(
+            claim(&now("b"), "b", event).await,
+            "{event}: another trader"
+        );
+        assert!(!claim(&now("b"), "b", event).await, "{event}: once each");
+    }
 }
