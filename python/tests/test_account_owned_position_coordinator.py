@@ -82,7 +82,8 @@ def _build_account_state(user_id: str = "user-1") -> object:
             runtime_user,
             client=object(),
             pool=MagicMock(),
-            config=_config(),
+            # Paper accounts have no real wallet to compare with, so no drift service.
+            config=_config(TRADING_MODE="live"),
             clob_gateway=object(),
         )
 

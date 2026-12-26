@@ -103,6 +103,14 @@ class AccountLeaseManager:
     def held_accounts(self) -> tuple[CopierAccountId, ...]:
         return tuple(self._held.values())
 
+    async def other_mode_with_fills(self, account: CopierAccountId, *, mode: str) -> str | None:
+        """Return the other mode this account already traded in on this database, if any.
+
+        Simulated and real trades share the same tables, so one database is for one mode.
+        """
+        found: str | None = await self._repo.other_mode_with_fills(account.value, mode)
+        return found
+
     async def acquire(self, account: CopierAccountId, *, mode: str) -> LeaseAcquisition:
         """Acquire the lease for one account (idempotent per process)."""
         # Capture the attempt start so the recorded success time is never

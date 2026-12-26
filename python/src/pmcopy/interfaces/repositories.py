@@ -378,6 +378,9 @@ class AbstractReservationRepository(ABC):
     async def sum_active_quote_for_user(self, user_id: str) -> Decimal: ...
 
     @abstractmethod
+    async def active_buy_quote_by_market(self, user_id: str) -> dict[str, Decimal]: ...
+
+    @abstractmethod
     async def link_order(
         self,
         reservation_id: str,

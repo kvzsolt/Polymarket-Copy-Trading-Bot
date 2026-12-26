@@ -234,7 +234,7 @@ def _match_fill(
 
 
 def _compose_account(user_id: str, funder: str, gateway):
-    config = make_config()
+    config = make_config(execution={"trading_mode": "live"})
     user = runtime_user(user_id, funder, {LEADER_1: follow(user_id, LEADER_1)})
     state = build_account_state(user, config, gateway=gateway)
     assert state.ambiguous_recovery is not None
@@ -461,7 +461,7 @@ async def test_reservation_expiry_callback_is_account_scoped_and_fail_closed(
         AsyncMock(return_value=None),
     )
 
-    config = make_config()
+    config = make_config(execution={"trading_mode": "live"})
     alpha = runtime_user(USER_ALPHA, FUNDER_ALPHA, {LEADER_1: follow(USER_ALPHA, LEADER_1)})
     beta = runtime_user(USER_BETA, FUNDER_BETA, {LEADER_1: follow(USER_BETA, LEADER_1)})
     state_a = build_account_state(alpha, config)

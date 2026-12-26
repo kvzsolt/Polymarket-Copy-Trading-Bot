@@ -27,6 +27,7 @@ from pmcopy.orchestrators.bootstrap.reservation_wiring import (
 from pmcopy.orchestrators.lifecycle.account_inventory_startup import InventoryRuntimeRefresh
 from pmcopy.services.accounting.accounting_service import AccountingService
 from pmcopy.services.accounting.fee_service import FeeService
+from pmcopy.services.accounting.paper_account import PaperAccount
 from pmcopy.services.accounting.pnl_tracker import PnLTracker
 from pmcopy.services.accounts.balance_regime import BalanceRegime
 from pmcopy.services.accounts.multi_user_config import RuntimeUser, UserFollowConfig
@@ -47,13 +48,16 @@ from pmcopy.storage.postgres.day_equity_repo import DayEquityRepo
 from pmcopy.storage.postgres.fills_repo import FillsRepo
 from pmcopy.storage.postgres.leader_performance_repository import PostgresLeaderPerformanceReader
 from pmcopy.storage.postgres.orders_repo import OrdersRepo
+from pmcopy.storage.postgres.paper_account_repo import PaperAccountRepo
 from pmcopy.storage.postgres.positions_repo import PositionsRepo
 from pmcopy.storage.postgres.risk_blocks_repo import RiskBlocksRepo
 from pmcopy.storage.postgres.risk_lot_repository import PostgresRiskLotRepository
 from pmcopy.storage.postgres.risk_triggers_repo import RiskTriggersRepo
 from pmcopy.storage.postgres.task_fill_projection import PostgresTaskFillProjection
 from pmcopy.storage.postgres.trading_control_repo import TradingControlRepo
+from pmcopy.utils.fetch_data import fetch_data
 from pmcopy.utils.logger import get_logger
+from pmcopy.utils.wallet_balance import set_paper_cash
 
 if TYPE_CHECKING:
     from pmcopy.integrations.polymarket.ccxt_prediction_client import CcxtPredictionClient
@@ -161,6 +165,8 @@ class UserRuntimeState:
     # the protective risk context of this follower account.
     balance_regime: BalanceRegime | None = None
     day_equity: DayEquityRepo | None = None
+    # Only in paper mode.
+    paper_account: PaperAccount | None = None
     account_execution_state: AccountExecutionRuntimeState = field(
         default_factory=AccountExecutionRuntimeState
     )
@@ -450,11 +456,15 @@ def build_user_state(
     # drift authoritatively pruned, looping risk-monitor /price probes.
     # The service is ACCOUNT-owned (one per user) and is injected into the
     # execution coordinator at construction below, so it must exist first.
-    position_drift_service = _build_position_drift_service(
-        pool=pool,
-        positions_repo=positions_repo,
-        reservations_repo=reservations_repo,
-        config=config,
+    position_drift_service = (
+        None
+        if config.execution.paper_trade_only
+        else _build_position_drift_service(
+            pool=pool,
+            positions_repo=positions_repo,
+            reservations_repo=reservations_repo,
+            config=config,
+        )
     )
 
     execution_coordinator = _build_execution_coordinator(
@@ -485,8 +495,25 @@ def build_user_state(
         manager=position_manager,
         drift=position_drift_service,
     )
+    # A paper account has nothing to compare with the real wallet: syncing would
+    # delete its positions and add the real ones.
+    paper = config.execution.paper_trade_only
+    paper_account = (
+        PaperAccount(
+            PaperAccountRepo(pool, runtime_user.user_id),
+            starting_cash=Decimal(str(config.execution.paper_balance_usdc)),
+            held_positions=partial(positions_repo.list_held_positions, runtime_user.user_id),
+            fetch=partial(fetch_data, silent=True),
+            on_settled=inventory_refresh.refresh,
+        )
+        if paper
+        else None
+    )
+    set_paper_cash(
+        runtime_user.wallet.funder_address, None if paper_account is None else paper_account.cash
+    )
     manual_sync_service = _build_manual_sync_service(
-        funder_address=runtime_user.wallet.funder_address,
+        funder_address="" if paper else runtime_user.wallet.funder_address,
         user_id=runtime_user.user_id,
         positions_repo=positions_repo,
         market_store=market_store,
@@ -499,7 +526,7 @@ def build_user_state(
 
     ambiguous_recovery = _build_ambiguous_recovery_service(
         user_id=runtime_user.user_id,
-        funder_address=runtime_user.wallet.funder_address,
+        funder_address="" if paper else runtime_user.wallet.funder_address,
         gateway=clob_gateway,
         orders_repo=order_repo,
         positions_repo=positions_repo,
@@ -546,6 +573,7 @@ def build_user_state(
         position_coordinator=position_coordinator,
         balance_regime=balance_regime,
         day_equity=DayEquityRepo(pool),
+        paper_account=paper_account,
     )
 
 

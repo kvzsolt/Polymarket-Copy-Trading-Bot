@@ -552,7 +552,15 @@ async def start_v1_copy_task_runtime(
     provider_balances = getattr(provider_runtime, "balances", None)
     if balance_reader is None:
         if provider_balances is not None and callable(getattr(provider_balances, "collateral", None)):
-            balance_reader = RuntimeFollowerBalanceReader(provider_balances.collateral)
+            from pmcopy.utils.wallet_balance import paper_cash_of
+
+            async def follower_cash(wallet: str) -> Decimal | None:
+                paper_cash = paper_cash_of(wallet)
+                if paper_cash is not None:
+                    return await paper_cash()
+                return await provider_balances.collateral(wallet)
+
+            balance_reader = RuntimeFollowerBalanceReader(follower_cash)
         else:
             from pmcopy.utils.wallet_balance import get_my_balance
 

@@ -61,6 +61,7 @@ from pmcopy.orchestrators.lifecycle.app_lifecycle import (
     TaskSupervisor,
     flatten_contexts as _flatten_contexts,
 )
+from pmcopy.orchestrators.lifecycle.paper_accounts import PaperAccountWorker, paper_account_loop
 from pmcopy.orchestrators.lifecycle.runtime_summary import print_startup_summary
 from pmcopy.orchestrators.lifecycle.startup_health import (
     perform_startup_health_check as _default_perform_startup_health_check,
@@ -428,10 +429,17 @@ async def _run_application(
     # client registry on exception paths).
     account_lease_manager = AccountLeaseManager(pool=_pool)
     for runtime_user in runtime_users:
-        lease_outcome = await account_lease_manager.acquire(
-            CopierAccountId.from_runtime_user(runtime_user),
-            mode=mode,
-        )
+        account = CopierAccountId.from_runtime_user(runtime_user)
+        other_mode = await account_lease_manager.other_mode_with_fills(account, mode=mode)
+        if other_mode is not None:
+            print_error(
+                f"refusing to start in {mode} mode: this database already holds {other_mode} "
+                f"trades of {runtime_user.user_id!r}, and simulated trades must not mix with real "
+                "ones. Use another database for each mode (PMCOPY__DATABASE__DSN)."
+            )
+            await account_lease_manager.release_all()
+            return 1
+        lease_outcome = await account_lease_manager.acquire(account, mode=mode)
         if not lease_outcome.acquired:
             held_by = lease_outcome.held_by
             print_error(
@@ -536,6 +544,12 @@ async def _run_application(
     )
     application.readiness.update(api_ok=api_ok)
 
+    async def account_positions(user: Any) -> list[dict[str, object]] | None:
+        paper_account = user_states[user.user_id].paper_account
+        if paper_account is not None:
+            return await paper_account.holdings()
+        return await fetch_live_positions(user.wallet.funder_address)
+
     live_positions_by_user: dict[str, list[dict]] = {}
     health_reports_by_user = {}
 
@@ -547,7 +561,7 @@ async def _run_application(
         # None == fetch failed (fail-closed); the inventory inspection treats it
         # distinctly from a genuinely-empty snapshot. Store [] for downstream
         # consumers but pass the raw value (None-aware) to the health check.
-        live_positions = await fetch_live_positions(runtime_user.wallet.funder_address)
+        live_positions = await account_positions(runtime_user)
         live_positions_by_user[runtime_user.user_id] = live_positions or []
         logger.info(
             "startup_stage | stage=live_positions_fetch_completed user=%s positions=%s",
@@ -791,7 +805,7 @@ async def _run_application(
                 "startup_stage | stage=live_positions_refresh_started user=%s",
                 runtime_user.user_id,
             )
-            _refreshed = await fetch_live_positions(runtime_user.wallet.funder_address)
+            _refreshed = await account_positions(runtime_user)
             live_positions_by_user[runtime_user.user_id] = _refreshed or []
             logger.info(
                 "startup_stage | stage=live_positions_refresh_completed user=%s positions=%s",
@@ -1108,6 +1122,18 @@ async def _run_application(
             logger.info(
                 "discovery_skipped_manual_leaders",
                 extra={"configured_leader_count": len(configured)},
+            )
+
+        paper_workers = [
+            PaperAccountWorker(paper_account, context)
+            for user_id, context in risk_contexts_by_user.items()
+            if (paper_account := user_states[user_id].paper_account) is not None
+        ]
+        if paper_workers:
+            supervised.append(
+                _Supervised(
+                    name="paper-accounts", factory=lambda: paper_account_loop(paper_workers)
+                )
             )
 
         if application.config.risk.enable_risk_mgmt:

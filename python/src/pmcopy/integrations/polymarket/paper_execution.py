@@ -10,7 +10,7 @@ a live order from a paper runtime.
 from __future__ import annotations
 
 import inspect
-import itertools
+import uuid
 from collections.abc import Callable
 from datetime import datetime, timezone
 from decimal import ROUND_DOWN, Decimal
@@ -30,12 +30,16 @@ from pmcopy.integrations.polymarket.models import (
 from pmcopy.interfaces.clob_gateway import ClobGateway
 
 _SHARE_QUANTUM = Decimal("0.01")
-_ORDER_IDS = itertools.count(1)
-_FILL_IDS = itertools.count(1)
 
 
 def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _new_order_id() -> str:
+    """Return an id that no earlier run used: orders and fills are stored under it."""
+
+    return f"paper-{uuid.uuid4().hex}"
 
 
 def _positive(value: Decimal, *, field: str) -> Decimal:
@@ -58,6 +62,12 @@ class PaperOrderSimulator:
         self._orders: dict[str, VenueOrderState] = {}
         self._fills: list[VenueFill] = []
 
+    @property
+    def fill_count(self) -> int:
+        """Return how many fills this run has simulated."""
+
+        return len(self._fills)
+
     async def submit_marketable_order(self, request: MarketableOrderRequest) -> VenueSubmitResult:
         side = str(request.side).upper()
         if side not in {"BUY", "SELL"}:
@@ -73,8 +83,7 @@ class PaperOrderSimulator:
             shares = size
 
         now = self._clock()
-        order_id = f"paper-{next(_ORDER_IDS):06d}"
-        fill_id = f"paper-fill-{next(_FILL_IDS):06d}"
+        order_id = _new_order_id()
         state = VenueOrderState(
             order_id=order_id,
             status="closed",
@@ -90,7 +99,7 @@ class PaperOrderSimulator:
         self._orders[order_id] = state
         self._fills.append(
             VenueFill(
-                fill_id=fill_id,
+                fill_id=f"{order_id}-fill",
                 order_id=order_id,
                 token_id=str(request.token_id),
                 side=side,
@@ -108,7 +117,8 @@ class PaperOrderSimulator:
         return VenueSubmitResult(
             success=True,
             order_id=order_id,
-            status="closed",
+            # The word the venue uses; the fill is only booked for it.
+            status="matched",
             raw={
                 "paper": True,
                 "status": "matched",
@@ -125,7 +135,7 @@ class PaperOrderSimulator:
         price = _positive(Decimal(str(request.price)), field="price")
         size = _positive(Decimal(str(request.size)), field="size")
 
-        order_id = f"paper-{next(_ORDER_IDS):06d}"
+        order_id = _new_order_id()
         self._orders[order_id] = VenueOrderState(
             order_id=order_id,
             status="open",

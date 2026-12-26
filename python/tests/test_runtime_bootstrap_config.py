@@ -495,7 +495,7 @@ def test_build_trading_context_constructs_copy_decision_service_only_with_inject
 
 
 def test_build_user_state_injects_typed_config_into_runtime_services():
-    cfg = _config()
+    cfg = _config(TRADING_MODE="live")
     runtime_user = SimpleNamespace(
         user_id="user-1",
         wallet=SimpleNamespace(funder_address=_VALID_FUNDER),

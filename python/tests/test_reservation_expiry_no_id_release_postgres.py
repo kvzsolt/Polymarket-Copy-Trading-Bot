@@ -43,6 +43,7 @@ from pmcopy.orchestrators.bootstrap.runtime_bootstrap import _bind_reservation_r
 from pmcopy.services.execution.reservation_expiry import ReservationExpiryDecision
 from pmcopy.services.execution.reservation_service import ReservationService
 from pmcopy.services.positions.position_action_coordinator import PositionActionCoordinator
+from pmcopy.services.positions.position_manager import PositionManager
 from pmcopy.storage.postgres.fills_repo import FillsRepo
 from pmcopy.storage.postgres.orders_repo import OrderSubmissionRecord, OrdersRepo
 from pmcopy.storage.postgres.positions_repo import PositionsRepo
@@ -215,6 +216,7 @@ def _bind_context(pool, *, clock: _Clock, orders_repo, gateway=None):
         orders_repo=orders_repo,
         fills_repo=FillsRepo(pool),
         positions_repo=positions_repo,
+        position_manager=PositionManager(config=load_test_config()),
         risk_blocks_repo=None,
         risk_triggers_repo=None,
         audit_logger=None,

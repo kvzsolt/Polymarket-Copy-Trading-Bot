@@ -54,6 +54,13 @@ def _hermetic_deployment_root(
 
 
 @pytest.fixture(autouse=True)
+def _no_paper_cash_from_another_test(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Start without simulated accounts; ``build_user_state`` registers them process-wide."""
+
+    monkeypatch.setattr("pmcopy.utils.wallet_balance._PAPER_CASH", {})
+
+
+@pytest.fixture(autouse=True)
 def _run_unit_thread_work_inline(
     request: pytest.FixtureRequest,
     monkeypatch: pytest.MonkeyPatch,

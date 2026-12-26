@@ -1,0 +1,84 @@
+"""Database side of the simulated account that paper mode trades with."""
+
+from __future__ import annotations
+
+import json
+import time
+from decimal import Decimal
+
+import asyncpg
+
+
+class PaperAccountRepo:
+    """Read the cash movements of one account and book the end of a market."""
+
+    def __init__(self, pool: asyncpg.Pool, user_id: str) -> None:
+        self._pool = pool
+        self._user_id = user_id
+
+    async def cash_flow(self) -> Decimal:
+        """Return what sells and payouts brought in minus what buys cost."""
+
+        async with self._pool.acquire() as conn:
+            flow = await conn.fetchval(
+                """
+                SELECT COALESCE(SUM(
+                    CASE WHEN UPPER(side) = 'BUY' THEN -1 ELSE 1 END
+                        * size_tokens::numeric * price::numeric
+                    - COALESCE(fee, '0')::numeric
+                ), 0)
+                FROM fills WHERE user_id = $1
+                """,
+                self._user_id,
+            )
+        return Decimal(str(flow))
+
+    async def settle(self, condition_id: str, token_id: str, payout: Decimal) -> bool:
+        """Turn a held outcome into cash at ``payout`` per share and close its lots."""
+
+        order_id = f"paper-settlement:{token_id}"
+        async with self._pool.acquire() as conn, conn.transaction():
+            held = await conn.fetchrow(
+                """
+                DELETE FROM positions
+                WHERE user_id = $1 AND condition_id = $2 AND token_id = $3
+                RETURNING leader_id, size_tokens
+                """,
+                self._user_id,
+                condition_id,
+                token_id,
+            )
+            if held is None:
+                return False
+            await conn.execute(
+                """
+                INSERT INTO fills (user_id, leader_id, order_id, condition_id, token_id, side,
+                                   size_tokens, price, fee, fill_ts, fill_json, fee_evidence_known)
+                VALUES ($1, $2, $3, $4, $5, 'SELL', $6, $7, '0', $8, $9::jsonb, TRUE)
+                """,
+                self._user_id,
+                held["leader_id"],
+                order_id,
+                condition_id,
+                token_id,
+                str(held["size_tokens"]),
+                str(payout),
+                int(time.time()),
+                json.dumps({"paper": True, "settlement": True}),
+            )
+            await conn.execute(
+                """
+                UPDATE copy_task_risk_lots
+                SET remaining_shares = 0, status = 'closed', closed_at = NOW(),
+                    updated_at = NOW(), version = version + 1
+                WHERE follower_account = $1 AND market_id = $2 AND outcome_id = $3
+                  AND status = 'open'
+                """,
+                self._user_id,
+                condition_id,
+                token_id,
+            )
+        return True
+
+
+__all__ = ["PaperAccountRepo"]

@@ -32,7 +32,7 @@ _BASE_LIVE_ENV = {
 
 
 def test_doctor_formats_deposit_wallet_diagnostics() -> None:
-    from pmcopy.bot_cli.commands.doctor import _wallet_signature_detail
+    from pmcopy.bot_cli.commands.doctor_checks import _wallet_signature_detail
 
     detail = _wallet_signature_detail(
         detected_signature_type=SignatureType.DEPOSIT_WALLET,

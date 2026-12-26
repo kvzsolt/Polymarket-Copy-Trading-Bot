@@ -108,6 +108,9 @@ class _StartupHarness:
             def __init__(self, *, pool=None, **_kwargs):
                 harness.stages.append("lease_manager_constructed")
 
+            async def other_mode_with_fills(self, account_id, *, mode):
+                return None
+
             async def acquire(self, account_id, *, mode):
                 harness.leases_acquired.append((str(account_id), mode))
                 return SimpleNamespace(acquired=True, held_by=None)
@@ -445,6 +448,9 @@ async def test_second_writer_for_the_same_wallet_fails_closed_before_venue_runti
     class _ContendedLeaseManager:
         def __init__(self, *, pool=None, **_kwargs):
             pass
+
+        async def other_mode_with_fills(self, account_id, *, mode):
+            return None
 
         async def acquire(self, account_id, *, mode):
             harness.leases_acquired.append((str(account_id), mode))

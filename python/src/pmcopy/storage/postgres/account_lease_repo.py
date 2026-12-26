@@ -214,6 +214,19 @@ class AccountLeaseRepo:
         row = await self._pool.fetchrow(self._RELEASE_SQL, user_id, holder_token)
         return row is not None
 
+    async def other_mode_with_fills(self, user_id: str, mode: str) -> str | None:
+        """Return the mode of the last run when it was not ``mode`` and the account has fills."""
+        row = await self._pool.fetchrow(
+            """
+            SELECT mode FROM account_execution_leases
+            WHERE user_id = $1 AND mode NOT IN ('', $2)
+              AND EXISTS (SELECT 1 FROM fills WHERE user_id = $1)
+            """,
+            user_id,
+            mode,
+        )
+        return None if row is None else str(row["mode"])
+
     async def get(self, user_id: str) -> LeaseHolderInfo | None:
         """Return the current lease row, if any (observability)."""
         row = await self._pool.fetchrow(self._GET_SQL, user_id)

@@ -243,7 +243,9 @@ class ExecutionSettlementProjector:
         order_id = response_order_id(response)
         immediate_fak_fill = (
             plan.requested_order_type is ExecutionOrderType.FAK
-            and getattr(ec, "trading_mode", None) != "live"
+            # Paper orders are confirmed by the reconciler as well, so both modes book a fill
+            # through the same code.
+            and getattr(ec, "trading_mode", None) not in {"live", "paper"}
         )
         if immediate_fak_fill:
             return await self._project_immediate_fak_fill(
@@ -310,8 +312,7 @@ class ExecutionSettlementProjector:
     ) -> ExecutionResult:
         side = plan.side
         raw_status = str(response.get("status") or "").lower()
-        is_paper_closed = raw_status == "closed" and bool(response.get("paper"))
-        if not is_paper_closed and raw_status not in {
+        if raw_status not in {
             "matched",
             "filled",
             "cancelled",

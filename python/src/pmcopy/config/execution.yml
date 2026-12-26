@@ -52,6 +52,9 @@ non_terminal_failure_max_attempts: 3
 # paper = live public reads plus local simulated writes; live = authenticated
 # CCXT writes. Credentials never select this mode implicitly.
 trading_mode: paper
+# Starting cash of the simulated account. Every paper trade changes it; the
+# balance of the real wallet is not used. The limits below fit 350.
+paper_balance_usdc: 350.0
 # Composite leader/trade scoring gate. true applies copy_trading thresholds;
 # false avoids its latency/rejections while core risk/price gates stay active.
 enable_copy_decision_gate: false

@@ -117,9 +117,9 @@ def _validate_semantics(cfg: AppConfig, errors: list[str]) -> None:
     # actionable error.
     if cfg.execution.paper_trade_only and not cfg.wallet.funder_address and not copiers_file:
         errors.append(
-            "FUNDER_ADDRESS is required in paper mode (it is the wallet "
-            "identity used by the balance/live-position health probes; live "
-            "mode derives it from PRIVATE_KEY instead)."
+            "FUNDER_ADDRESS is required in paper mode (any public wallet "
+            "address; it names the simulated account. Live mode derives it "
+            "from PRIVATE_KEY instead)."
         )
     elif cfg.wallet.funder_address and not _ETH_ADDR_RE.match(cfg.wallet.funder_address):
         errors.append(
@@ -254,6 +254,8 @@ def _validate_semantics(cfg: AppConfig, errors: list[str]) -> None:
     # Phase 4 — balance regime + book depth gate. ``0`` disables a knob.
     if e.max_position_size_usdc < 0:
         errors.append("MAX_POSITION_SIZE_USDC must be non-negative.")
+    if e.paper_balance_usdc <= 0:
+        errors.append("execution.paper_balance_usdc must be > 0.")
     if e.max_daily_spend_usdc < 0:
         errors.append("MAX_DAILY_SPEND_USDC must be non-negative.")
     if e.min_balance_headroom_usdc < 0:

@@ -87,6 +87,8 @@ Before a single order touches the venue, it has to survive:
 
 Paper mode uses **real live Polymarket orderbooks and real on-chain leader trades**, while simulating fills locally. You do not even need a private key to test drive it.
 
+The simulated account starts with `execution.paper_balance_usdc` (350) and keeps its own positions and cash in the database; a resolved market is paid out like a real one. Its fills are optimistic: an order always fills completely, at the worst price it accepts. Use a separate database for live mode: the bot refuses to mix simulated and real trades of one account.
+
 #### 1. Install
 
 For a native run, use Python 3.13. If Docker Compose will also run the bot, skip to configuration.
@@ -124,7 +126,7 @@ PMCOPY_ENVIRONMENT=paper
 PMCOPY__DATABASE__DSN=postgresql://bot:<password>@localhost:5432/polymarket_copytrading_python
 PMCOPY__ALCHEMY_WSS_URL=wss://polygon-mainnet.g.alchemy.com/v2/<your-alchemy-key>
 
-# Paper mode only needs a public funder address (0x...); private key stays empty:
+# Paper mode only needs a public address (0x...) as the account's name; private key stays empty:
 PMCOPY__WALLET__FUNDER_ADDRESS=0xYourPublicDepositWalletAddress
 # PMCOPY__WALLET__PRIVATE_KEY=
 
@@ -538,6 +540,7 @@ The single authoritative `trading_mode` (`paper` vs `live`) selector plus every 
 ```yaml
 # src/pmcopy/config/execution.yml
 trading_mode: paper                    # paper (live reads + local sim) | live (authenticated CCXT writes)
+paper_balance_usdc: 350.0              # Starting cash of the simulated account
 kill_switch: false                     # true refuses BUY entries while still allowing protective SELLs
 sell_fraction_missing_policy: skip     # skip (fail closed) | full_close (liquidate entire position)
 slippage_tolerance: 8.0                # Slippage bound (%)

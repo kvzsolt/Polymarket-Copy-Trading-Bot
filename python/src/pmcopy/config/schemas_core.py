@@ -305,6 +305,8 @@ class ExecutionConfig:
     venue_metadata_ttl_seconds: float = 0.0
     non_terminal_failure_max_attempts: int = 3
     trading_mode: Literal["paper", "live"] = "paper"
+    # Starting cash of the simulated account in paper mode.
+    paper_balance_usdc: float = 350.0
     enable_copy_decision_gate: bool = False
     enable_near_resolution_gate: bool = False
     near_resolution_gate_price: float = 0.95

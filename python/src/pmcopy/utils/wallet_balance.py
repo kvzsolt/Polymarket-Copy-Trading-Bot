@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from decimal import Decimal
 from typing import Any
 
@@ -24,6 +25,24 @@ _RPC_URL: str = ""
 _COLLATERAL_CONTRACT_ADDRESS: str = ""
 _PUSD_CONTRACT_ADDRESS: str = ""
 _USDC_CONTRACT_ADDRESS: str = ""
+
+
+# Cash of simulated accounts by wallet address. Paper mode names its account after a public wallet,
+# whose real balance must not be mixed up with the simulated trades.
+_PAPER_CASH: dict[str, Callable[[], Awaitable[Decimal]]] = {}
+
+
+def set_paper_cash(address: str, read: Callable[[], Awaitable[Decimal]] | None) -> None:
+    """Answer balance reads of ``address`` with ``read``; ``None`` goes back to the chain."""
+    if read is None:
+        _PAPER_CASH.pop(address.lower(), None)
+    else:
+        _PAPER_CASH[address.lower()] = read
+
+
+def paper_cash_of(address: str | None) -> Callable[[], Awaitable[Decimal]] | None:
+    """Return the simulated cash reader of ``address``, if it is a paper account."""
+    return _PAPER_CASH.get((address or "").lower())
 
 
 def configure_from_appconfig(config: Any) -> None:
@@ -142,6 +161,9 @@ def _get_balance_sync(address: str, fallback_rpc_url: str = "") -> Decimal | Non
 
 async def get_my_balance(address: str, *, provider_runtime: Any = None) -> Decimal | None:
     """Delegate production reads to the injected shared provider runtime."""
+    paper_cash = paper_cash_of(address)
+    if paper_cash is not None:
+        return await paper_cash()
     if provider_runtime is not None:
         return await provider_runtime.balances.collateral(address)
     if not address:

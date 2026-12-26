@@ -55,6 +55,7 @@ from pmcopy.services.execution.pending_order_reconciliation import (
     PendingOrderReconciliationQueryService,
 )
 from pmcopy.storage.postgres.migrations import apply_migrations
+from pmcopy.storage.postgres.trading_control_repo import TradingControlRepo
 
 from tests.multicopier.conftest import (
     CONDITION,
@@ -160,7 +161,7 @@ def _clean_copiers_config_dirs():
     _drain_tmp_config_dirs()
 
 
-def _config():
+def _config(trading_mode: str = "paper"):
     """The production schema-v2 deployment shape.
 
     With ``app.copiers_config_file`` set, the legacy global wallet funder is
@@ -181,7 +182,7 @@ def _config():
             "app": {"copiers_config_file": str(target)},
             "wallet": {"funder_address": ""},
             "execution": {
-                "trading_mode": "paper",
+                "trading_mode": trading_mode,
                 "reservations_enabled": True,
                 # Default per-position regime cap (20) would reject the
                 # larger copier's sized intent; raise it for the matrix.
@@ -263,7 +264,10 @@ async def _compose_two_accounts(pool, config, *, follows_alpha, follows_beta, ba
     async def _balance_for(wallet):
         return balances.get(wallet)
 
+    # A new database starts paused, and live mode reads that control before it trades.
+    await TradingControlRepo(pool).set_enabled(True, reason="test", updated_by="test")
     for state in (state_a, state_b):
+        await state.trading_permission.refresh()
         state.execution_coordinator.reservation_service.get_balance_func = _balance_for
     contexts_by_leader, risk_contexts = await build_context_maps(
         [alpha, beta],
@@ -627,7 +631,7 @@ async def test_restart_restores_lost_post_and_partial_fill_accounts(
     _hermetic_balances,
 ):
     async with _pg_pool() as pool:
-        config = _config()
+        config = _config("live")
         world = await _compose_two_accounts(
             pool,
             config,
@@ -767,7 +771,7 @@ async def test_startup_without_evidence_keeps_unresolved_no_id_reservation(
     _hermetic_balances,
 ):
     async with _pg_pool() as pool:
-        config = _config()
+        config = _config("live")
         world = await _compose_two_accounts(
             pool,
             config,
