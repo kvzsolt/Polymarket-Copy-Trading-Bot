@@ -2077,7 +2077,8 @@ impl Bot {
 
     async fn wait_for(&self, query: &'static str, expected: &str, context: &str) {
         let mut value = String::new();
-        for _ in 0..120 {
+        // Three attempts of an exit take up to 14 seconds.
+        for _ in 0..250 {
             value = self.value(query).await;
             if value == expected {
                 return;
