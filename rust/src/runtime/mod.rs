@@ -1100,6 +1100,7 @@ impl BotRuntimeEngine {
                         telemetry: Arc::clone(&telemetry),
                         reconcile_notify: Arc::clone(&reconcile_notify),
                         failures: HashMap::new(),
+                        rest_reads: HashMap::new(),
                     };
                     let readiness = Arc::clone(&readiness);
                     async move {

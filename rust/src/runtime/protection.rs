@@ -1,10 +1,11 @@
 //! Stop-loss, take-profit and trailing stop of every copied position.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
+use futures_util::future::join_all;
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
 use sqlx::Row;
@@ -33,8 +34,22 @@ use crate::telemetry::{TelemetryEventType, TelemetryHub};
 /// Pause after the first failed exit of a lot. It doubles with every further one.
 const FIRST_RETRY: Duration = Duration::from_secs(2);
 const LONGEST_RETRY: Duration = Duration::from_secs(60);
+/// Books read over REST in one round, and how many of them at the same time. The exchange allows
+/// 1,500 in ten seconds.
+const REST_READS: usize = 40;
+const REST_READS_AT_ONCE: usize = 8;
+/// Pause before a book without a buyer is read again. It doubles while nobody bids, as in a
+/// market that ended.
+const FIRST_REST_PAUSE: Duration = Duration::from_secs(5);
+const LONGEST_REST_PAUSE: Duration = Duration::from_secs(60);
 /// How far below the best bid an exit may sell.
 const EXIT_SLIPPAGE_BPS: u32 = 300;
+
+fn doubled(first: Duration, times: u32, longest: Duration) -> Duration {
+    first
+        .saturating_mul(2_u32.saturating_pow(times))
+        .min(longest)
+}
 
 /// Shares to offer, so that a book with too few buyers leaves no rest that is too small to sell.
 ///
@@ -66,6 +81,8 @@ pub(crate) struct ExitMonitor {
     pub telemetry: Arc<TelemetryHub>,
     pub reconcile_notify: Arc<Notify>,
     pub failures: HashMap<String, FailedExit>,
+    /// Per token: how often a read over REST found no buyer, and when it may be read again.
+    pub rest_reads: HashMap<String, (u32, Instant)>,
 }
 
 impl ExitMonitor {
@@ -88,12 +105,21 @@ impl ExitMonitor {
         .map_err(|e| BotError::Storage(format!("read open lots: {e}")))?;
 
         let mut tasks: HashMap<String, Option<CopyTask>> = HashMap::new();
-        let mut open = Vec::with_capacity(rows.len());
+        let mut open = HashSet::with_capacity(rows.len());
+        let mut watched = Vec::new();
         for row in &rows {
             let lot = lot_of(row)?;
-            open.push(lot.lot_id.clone());
+            open.insert(lot.lot_id.clone());
             if !tasks.contains_key(&lot.task_id) {
-                let task = CopyTaskRepo::get_task(&self.pool, &lot.task_id).await?;
+                // A task that cannot be read must not leave the others without protection.
+                let task = CopyTaskRepo::get_task(&self.pool, &lot.task_id)
+                    .await
+                    .unwrap_or_else(|error| {
+                        tracing::error!(
+                            task_id = %lot.task_id, %error, "exit limits of a task not read"
+                        );
+                        None
+                    });
                 tasks.insert(lot.task_id.clone(), task);
             }
             // The limits of the task as it is now, so a changed trader file also protects
@@ -101,22 +127,107 @@ impl ExitMonitor {
             let Some(Some(task)) = tasks.get(&lot.task_id) else {
                 continue;
             };
-            if !task.protective_risk.requires_monitoring() {
-                continue;
-            }
             // One order at a time: the result of the last one decides what is left to sell.
-            if row.get::<bool, _>("has_pending_exit") {
-                continue;
+            if task.protective_risk.requires_monitoring() && !row.get::<bool, _>("has_pending_exit")
+            {
+                watched.push((lot, task.clone(), row.get::<String, _>("follower_account")));
             }
-            let follower: String = row.get("follower_account");
-            self.check_lot(lot, task, &follower).await;
         }
         self.failures.retain(|lot_id, _| open.contains(lot_id));
+        let tokens: HashSet<&str> = watched
+            .iter()
+            .map(|(lot, _, _)| lot.outcome_id.as_str())
+            .collect();
+        self.rest_reads
+            .retain(|token, _| tokens.contains(token.as_str()));
+
+        // Reading takes time, so the positions whose price is known come first.
+        let (priced, unpriced): (Vec<_>, Vec<_>) = watched
+            .into_iter()
+            .partition(|(lot, _, _)| self.stored_bid(&lot.outcome_id).is_some());
+        for (lot, task, follower) in priced {
+            self.check_lot(lot, &task, &follower).await;
+        }
+        // A position must stay protected when the stream is down, so the exchange is asked. Its
+        // answer expires quickly: every group is checked before the next one is read.
+        let mut waiting: BTreeMap<String, Vec<_>> = BTreeMap::new();
+        for item in unpriced {
+            waiting
+                .entry(item.0.outcome_id.clone())
+                .or_default()
+                .push(item);
+        }
+        let now = Instant::now();
+        let mut due: Vec<(Option<Instant>, String)> = waiting
+            .keys()
+            .map(|token| {
+                (
+                    self.rest_reads.get(token).map(|(_, next)| *next),
+                    token.clone(),
+                )
+            })
+            .filter(|(next, _)| next.is_none_or(|next| next <= now))
+            .collect();
+        // Whoever waits longest is first when there are more than one round can read.
+        due.sort_unstable();
+        due.truncate(REST_READS);
+        for group in due.chunks(REST_READS_AT_ONCE) {
+            let lots: Vec<_> = group
+                .iter()
+                .filter_map(|(_, token)| waiting.remove(token))
+                .flatten()
+                .collect();
+            self.read_books(&lots).await;
+            for (lot, task, follower) in lots {
+                self.check_lot(lot, &task, &follower).await;
+            }
+        }
         Ok(())
     }
 
+    async fn read_books(&mut self, lots: &[(FillRiskLot, CopyTask, String)]) {
+        let markets: BTreeMap<&str, &str> = lots
+            .iter()
+            .map(|(lot, _, _)| (lot.outcome_id.as_str(), lot.market_id.as_str()))
+            .collect();
+        let market_service = &self.market_service;
+        // An error is normal for a market that ended; its settlement closes the position.
+        join_all(markets.iter().map(|(token_id, condition_id)| {
+            market_service.hydrate_token_from_rest(
+                token_id,
+                Some(condition_id),
+                MarketDataSource::RestDegraded,
+            )
+        }))
+        .await;
+        for token_id in markets.into_keys() {
+            let now = Instant::now();
+            let (misses, next) = if self.stored_bid(token_id).is_some() {
+                (0, now)
+            } else {
+                let before = self
+                    .rest_reads
+                    .get(token_id)
+                    .map_or(0, |(misses, _)| *misses);
+                let pause = doubled(FIRST_REST_PAUSE, before, LONGEST_REST_PAUSE);
+                (before.saturating_add(1), now + pause)
+            };
+            self.rest_reads.insert(token_id.to_owned(), (misses, next));
+        }
+    }
+
+    /// Highest price somebody pays now, if the book of the token is current and its rules known.
+    fn stored_bid(&self, token_id: &str) -> Option<Decimal> {
+        self.market_store.get_tick(token_id)?;
+        self.market_store
+            .get_executable_bid_depth(token_id, &MarketFreshnessPolicy::default(), Instant::now())
+            .ok()?
+            .first()
+            .map(|level| level.price)
+    }
+
     async fn check_lot(&mut self, mut lot: FillRiskLot, task: &CopyTask, follower: &str) {
-        let Some(bid) = self.best_bid(&lot.outcome_id, &lot.market_id).await else {
+        let Some(bid) = self.stored_bid(&lot.outcome_id) else {
             return;
         };
         if bid > lot.peak_price {
@@ -199,9 +310,7 @@ impl ExitMonitor {
                 attempts: 0,
                 next: Instant::now(),
             });
-        let pause = FIRST_RETRY
-            .saturating_mul(2_u32.saturating_pow(failed.attempts))
-            .min(LONGEST_RETRY);
+        let pause = doubled(FIRST_RETRY, failed.attempts, LONGEST_RETRY);
         failed.attempts = failed.attempts.saturating_add(1);
         failed.next = Instant::now() + pause;
         tracing::error!(
@@ -219,33 +328,6 @@ impl ExitMonitor {
                 "error": error,
             }),
         );
-    }
-
-    /// Highest price somebody pays now. A position must stay protected when the stream is down,
-    /// so without a current book the exchange is asked.
-    async fn best_bid(&self, token_id: &str, condition_id: &str) -> Option<Decimal> {
-        let stored = || {
-            self.market_store
-                .get_executable_bid_depth(
-                    token_id,
-                    &MarketFreshnessPolicy::default(),
-                    Instant::now(),
-                )
-                .ok()?
-                .first()
-                .map(|level| level.price)
-        };
-        if let Some(bid) = stored()
-            && self.market_store.get_tick(token_id).is_some()
-        {
-            return Some(bid);
-        }
-        // An error is normal for a market that ended; settlement closes that position.
-        let _ = self
-            .market_service
-            .hydrate_token_from_rest(token_id, Some(condition_id), MarketDataSource::RestDegraded)
-            .await;
-        stored()
     }
 
     fn sized_for_the_book(&self, token_id: &str, wanted: Decimal) -> Decimal {
@@ -422,5 +504,14 @@ mod tests {
         assert_eq!(size(20, 17), "15", "3 would be left, so 5 stay");
         assert_eq!(size(20, 10), "20", "10 are left and can be sold next");
         assert_eq!(size(8, 6), "8", "too small to split");
+    }
+
+    #[test]
+    fn a_pause_doubles_up_to_its_limit() {
+        let pause = |times| doubled(FIRST_REST_PAUSE, times, LONGEST_REST_PAUSE).as_secs();
+        assert_eq!(
+            [0, 1, 2, 3, 4, u32::MAX].map(pause),
+            [5, 10, 20, 40, 60, 60]
+        );
     }
 }

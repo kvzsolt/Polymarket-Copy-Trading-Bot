@@ -1194,6 +1194,8 @@ struct FakeVenue {
     outage: std::sync::Mutex<bool>,
     /// How many of the next orders find no match.
     refusals: std::sync::Mutex<u32>,
+    /// The price stream is cut and stays away, and every book takes this long.
+    slow_books: std::sync::Mutex<Option<Duration>>,
     /// Outcomes whose price just changed, for the open price streams.
     changed: tokio::sync::broadcast::Sender<String>,
     /// Allowances the venue was told to read again, by asset type and token. It rejects a BUY
@@ -1217,6 +1219,7 @@ impl FakeVenue {
             failing: std::sync::Mutex::default(),
             outage: std::sync::Mutex::default(),
             refusals: std::sync::Mutex::default(),
+            slow_books: std::sync::Mutex::default(),
             changed: tokio::sync::broadcast::channel(64).0,
             refreshed: std::sync::Mutex::default(),
             fee_outage: std::sync::Mutex::default(),
@@ -1251,7 +1254,13 @@ impl FakeVenue {
         let app = Router::new().route("/stream", get(stream)).fallback(
             move |method: axum::http::Method, uri: axum::http::Uri, body: String| {
                 let venue = std::sync::Arc::clone(&self);
-                async move { venue.answer(&method, &uri, &body) }
+                async move {
+                    let slow = venue.slow_books();
+                    if let Some(delay) = slow.filter(|_| uri.path() == "/book") {
+                        tokio::time::sleep(delay).await;
+                    }
+                    venue.answer(&method, &uri, &body)
+                }
             },
         );
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind venue");
@@ -1268,9 +1277,10 @@ impl FakeVenue {
         use axum::extract::ws::Message;
         let mut changed = self.changed.subscribe();
         let mut subscribed = std::collections::BTreeSet::new();
-        loop {
+        while self.slow_books().is_none() {
             let answer = tokio::select! {
                 token = changed.recv() => match token {
+                    _ if self.slow_books().is_some() => return,
                     Ok(token) if subscribed.contains(&token) => json!([self.stream_book(&token)]),
                     _ => continue,
                 },
@@ -1306,6 +1316,10 @@ impl FakeVenue {
                 return;
             }
         }
+    }
+
+    fn slow_books(&self) -> Option<Duration> {
+        *self.slow_books.lock().expect("slow books")
     }
 
     fn stream_book(&self, token: &str) -> Value {
@@ -1488,7 +1502,7 @@ impl FakeVenue {
                     "question": "Live copy test",
                     "slug": "live-copy-test",
                     "category": "politics",
-                    "events": [{"id": "77"}],
+                    "events": [{"id": &condition[condition.len() - 4..]}],
                 }]})
             }
             ("POST", "/order") if *self.outage.lock().expect("outage") => {
@@ -2173,6 +2187,32 @@ async fn a_failed_protective_exit_is_tried_again() {
     bot.venue.set_bid(MARKET, 20);
     bot.wait_for(SHARES, "0.00", "third attempt").await;
     assert_eq!(*bot.venue.refusals.lock().expect("refusals"), 0);
+    bot.engine.shutdown().await.expect("shutdown");
+}
+
+/// The price stream is gone and the exchange answers slowly. A price from there expires after
+/// 1.5 seconds, and still every position is sold.
+#[tokio::test]
+async fn a_stop_loss_works_without_the_price_stream() {
+    let bot = Bot::start("live", |trader| {
+        trader.replace("max_daily: 50", "max_daily: 100")
+    })
+    .await;
+    // No fee outage after the first order.
+    *bot.venue.fee_outage.lock().expect("outage") = Some(std::time::Instant::now());
+    let markets: Vec<String> = (1..=10)
+        .map(|n| format!("987654321098765400{n:02}"))
+        .collect();
+    for (index, market) in markets.iter().enumerate() {
+        bot.leader(OrderSide::Buy, market, &format!("a{index}"))
+            .await;
+    }
+    bot.wait_for(SHARES, "100.00", "copied").await;
+    *bot.venue.slow_books.lock().expect("slow books") = Some(Duration::from_millis(1_600));
+    for market in &markets {
+        bot.venue.set_bid(market, 20);
+    }
+    bot.wait_for(SHARES, "0.00", "all stopped out").await;
     bot.engine.shutdown().await.expect("shutdown");
 }
 
