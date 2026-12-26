@@ -103,6 +103,14 @@ class PaperAccount:
             for position in await self._held_positions()
         ]
 
+    async def shares(self, wallet: str, token_id: str) -> Decimal:
+        """Return the simulated shares; ``wallet`` only names the account."""
+
+        return sum(
+            (p.size_tokens for p in await self._held_positions() if p.token_id == token_id),
+            Decimal(0),
+        )
+
     async def settle_resolved(self) -> int:
         """Pay out every held outcome whose market has a final result."""
 

@@ -61,6 +61,8 @@ class AccountRiskSnapshot:
     market_exposure_usdc: Decimal | None
     leader_exposure_usdc: Decimal | None
     open_positions_count: int
+    # Condition ids of the counted positions.
+    held_markets: frozenset[str]
 
 
 class AccountRiskSnapshotBuilder:
@@ -92,6 +94,7 @@ class AccountRiskSnapshotBuilder:
         last_bid_equity: Decimal | None = cash
         total_cost = market_cost = leader_cost = Decimal(0)
         active_position_count = 0
+        held_markets: set[str] = set()
         marks_known = total_known = market_known = leader_known = True
         for position in positions:
             if position.user_id != account:
@@ -117,6 +120,7 @@ class AccountRiskSnapshotBuilder:
                         last_bid_equity += shares * settlement
                 continue
             active_position_count += 1
+            held_markets.add(position.condition_id)
             mark = self._marks.midpoint(self._quotes, position.token_id)
             if mark is None:
                 marks_known = False
@@ -149,4 +153,5 @@ class AccountRiskSnapshotBuilder:
             market_exposure_usdc=market_cost if market_known else None,
             leader_exposure_usdc=leader_cost if leader_known else None,
             open_positions_count=active_position_count,
+            held_markets=frozenset(held_markets),
         )

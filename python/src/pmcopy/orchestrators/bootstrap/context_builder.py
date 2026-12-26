@@ -214,7 +214,10 @@ async def build_trading_context(
         readiness=readiness or ReadinessTracker(),
         market_data_service=getattr(user_state, "market_data_service", None),
         market_quotes=getattr(user_state, "market_store", None),
-        holdings_reader=DataApiPositionSizeReader(_get_http_client),
+        holdings_reader=(
+            getattr(user_state, "paper_account", None)
+            or DataApiPositionSizeReader(_get_http_client)
+        ),
         balance_regime=getattr(user_state, "balance_regime", None),
         day_equity=getattr(user_state, "day_equity", None),
         telemetry=_user_state_telemetry(user_state),

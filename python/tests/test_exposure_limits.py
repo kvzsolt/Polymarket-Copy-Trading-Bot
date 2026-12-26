@@ -101,6 +101,17 @@ def test_open_position_limit_blocks_new_markets_but_not_a_held_one() -> None:
     assert headroom([others[0], held("market", "10", "0.5")]).allow
 
 
+def test_a_buy_on_its_way_to_a_new_market_counts_as_a_position() -> None:
+    one = [held("a", "10", "0.5")]
+    pending = {"b": Decimal(5)}
+
+    assert headroom(one, reserved=pending).reason == "max_open_positions_reached"
+    assert headroom([], reserved={**pending, "c": Decimal(5)}).reason == "max_open_positions_reached"
+    # A second buy in a held market opens nothing, and neither does one in this market.
+    assert headroom(one, reserved={"a": Decimal(5)}).allow
+    assert headroom(one, reserved={**pending, "market": Decimal(5)}).allow
+
+
 def test_daily_loss_stops_new_buys() -> None:
     position = [held("a", "100", "0.5")]
 

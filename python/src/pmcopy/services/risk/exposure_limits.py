@@ -45,7 +45,9 @@ def exposure_headroom(
 
     in_market = snapshot.market_exposure_usdc + reserved_by_market.get(condition_id, _ZERO)
     behind_leader = snapshot.leader_exposure_usdc + sum(reserved_by_market.values(), _ZERO)
-    if in_market <= 0 and snapshot.open_positions_count >= risk.max_open_positions:
+    on_their_way = {market for market, quote in reserved_by_market.items() if quote > 0}
+    open_positions = snapshot.open_positions_count + len(on_their_way - snapshot.held_markets)
+    if in_market <= 0 and open_positions >= risk.max_open_positions:
         return refuse("max_open_positions_reached")
 
     equity = snapshot.last_bid_equity_usdc

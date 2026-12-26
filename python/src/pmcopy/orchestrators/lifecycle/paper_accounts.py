@@ -16,6 +16,7 @@ from pmcopy.utils.logger import get_logger
 logger = get_logger("PaperAccount")
 
 _CONFIRM_INTERVAL_SECONDS = 1.0
+_RECHECK_INTERVAL_SECONDS = 5.0
 _SETTLEMENT_INTERVAL_SECONDS = 300.0
 
 
@@ -25,21 +26,27 @@ class PaperAccountWorker:
 
     account: PaperAccount
     context: TradingContext
-    _confirmed_fills: int = 0
+    _seen_fills: int = 0
+    _next_check: float = 0.0
     _next_settlement: float = 0.0
 
     async def step(self) -> None:
-        """Book new fills; look for resolved markets every five minutes."""
+        """Book fills; look for resolved markets every five minutes.
+
+        A new fill is booked at once. The order may not be stored yet at that moment, or the
+        database may be away, so unfinished orders are looked at again every few seconds.
+        """
 
         from pmcopy.orchestrators.pipeline.trade_pipeline import reconcile_submitted_unconfirmed
 
         gateway = self.context.clob_gateway
         if isinstance(gateway, PaperExecutionGateway):
             fills = gateway.simulator.fill_count
-            if fills != self._confirmed_fills:
+            if fills != self._seen_fills or time.monotonic() >= self._next_check:
+                self._seen_fills = fills
+                self._next_check = time.monotonic() + _RECHECK_INTERVAL_SECONDS
                 await reconcile_submitted_unconfirmed(self.context)
                 await reconcile_unconfirmed_risk_orders(self.context)
-                self._confirmed_fills = fills
         if time.monotonic() >= self._next_settlement:
             self._next_settlement = time.monotonic() + _SETTLEMENT_INTERVAL_SECONDS
             await self.account.settle_resolved()

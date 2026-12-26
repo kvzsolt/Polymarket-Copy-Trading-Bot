@@ -75,8 +75,9 @@ class _OrdersLocksMixin:
                         "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
                         json.dumps([user_id, promotion_id], separators=(",", ":")),
                     )
+                    # A sell that is over and sold nothing gives way to the next attempt.
                     existing_intent = await conn.fetchval(
-                        "SELECT 1 FROM orders WHERE user_id = $1 "
+                        "SELECT 1 FROM orders o WHERE user_id = $1 "
                         "AND (request_json->>'signal_id' = $2 "
                         "OR request_json->>'signal_id' = $7 "
                         "OR ($8::boolean AND "
@@ -84,7 +85,10 @@ class _OrdersLocksMixin:
                         "AND request_json->>'token_id' IS NOT DISTINCT FROM $3::text "
                         "AND request_json->>'condition_id' IS NOT DISTINCT FROM $4::text "
                         "AND upper(request_json->>'side') = $5 "
-                        "AND idempotency_key <> $6 LIMIT 1",
+                        "AND idempotency_key <> $6 "
+                        "AND NOT ($5 = 'SELL' AND status <> ALL($9::text[]) AND NOT EXISTS ("
+                        "SELECT 1 FROM fills f "
+                        "WHERE f.user_id = o.user_id AND f.order_id = o.order_id)) LIMIT 1",
                         user_id,
                         signal_id,
                         request_payload.get("token_id"),
@@ -93,6 +97,7 @@ class _OrdersLocksMixin:
                         key,
                         promotion_id,
                         provisional,
+                        list(_OPEN_ORDER_STATUSES),
                     )
                     if existing_intent:
                         return False

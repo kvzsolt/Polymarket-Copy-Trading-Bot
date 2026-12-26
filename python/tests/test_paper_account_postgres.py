@@ -26,10 +26,13 @@ from pmcopy.orchestrators.bootstrap.runtime_bootstrap import (
 )
 from pmcopy.orchestrators.copy_tasks.v1_runtime_bootstrap import start_v1_copy_task_runtime
 from pmcopy.orchestrators.lifecycle.paper_accounts import PaperAccountWorker
+from pmcopy.orchestrators.pipeline.pipeline_market_data import _fetch_live_position_size
 from pmcopy.services.accounts.account_lease import AccountLeaseManager
 from pmcopy.services.accounts.multi_user_config import RuntimeUser, UserFollowConfig
 from pmcopy.services.copy_tasks.domain import CopyTask, TaskSizingPolicy, TaskSpendPolicy
+from pmcopy.services.risk.risk_exit_dispatcher import _fetch_live_risk_position_size
 from pmcopy.storage.postgres.connection import init_pool, shutdown_pool
+from pmcopy.storage.postgres.fills_repo import FillsRepo
 from pmcopy.storage.postgres.migrations import apply_migrations
 from pmcopy.utils.wallet_balance import get_my_balance, set_paper_cash
 from tests.conftest import make_clob_gateway
@@ -54,6 +57,7 @@ class PaperAccount:
     state: Any = None
     handle: Any = None
     worker: Any = None
+    context: Any = None
     trades: int = field(default=0)
 
     @asynccontextmanager
@@ -80,7 +84,7 @@ class PaperAccount:
             ),
         )
         follow = UserFollowConfig("account-a", LEADER, True, 100, 10, 100)
-        context = await build_trading_context(self.state, follow, self.config)
+        self.context = context = await build_trading_context(self.state, follow, self.config)
         self.worker = PaperAccountWorker(self.state.paper_account, context)
         self.handle = await start_v1_copy_task_runtime(
             pool=self.pool,
@@ -211,6 +215,44 @@ async def test_paper_trades_change_the_simulated_cash_only() -> None:
         [holding] = await account.state.paper_account.holdings()
         assert holding["asset"] == TOKEN
         assert await get_my_balance(FOLLOWER) == Decimal(350) - holding["currentValue"]
+
+
+async def test_sells_are_checked_against_the_simulated_holdings() -> None:
+    """Without tasks, a copied sell asks for the holdings first. The real wallet has none."""
+
+    async with paper_account() as account:
+        async with account.running():
+            await follow_leader(account)
+            await account.leader("BUY", "20")
+        bought = await account.shares()
+        assert bought > 0
+        for read in (_fetch_live_position_size, _fetch_live_risk_position_size):
+            assert await read(account.context, token_id=TOKEN) == bought
+            assert await read(account.context, token_id="999") == 0
+
+
+async def test_a_fill_that_could_not_be_booked_is_booked_later(monkeypatch) -> None:
+    async with paper_account() as account:
+        async with account.running():
+            await follow_leader(account)
+            with monkeypatch.context() as broken:
+                broken.setattr(
+                    FillsRepo,
+                    "append_fill_and_apply",
+                    AsyncMock(side_effect=ConnectionError("database is away")),
+                )
+                await account.leader("BUY", "20")
+                await account.handle.close()
+                await account.worker.step()
+            assert await account.shares() == 0
+
+            # Some seconds later.
+            account.worker._next_check = 0.0
+            execution = account.context.account_execution_state
+            execution.reconciliation_service._last_order_poll_at.clear()
+            await account.worker.step()
+
+            assert await account.shares() > 0, "no other fill came in"
 
 
 async def test_the_account_limits_hold_for_tasks() -> None:
