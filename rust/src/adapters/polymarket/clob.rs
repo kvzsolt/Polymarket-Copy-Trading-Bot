@@ -9,8 +9,6 @@
 //! - `POST /v1/heartbeats` HTTP `400` rotated `heartbeat_id` recovery and `run_clob_heartbeat_loop`
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
-use std::time::Duration;
 
 use reqwest::Method;
 use rust_decimal::Decimal;
@@ -500,6 +498,33 @@ impl PolymarketClobClient {
             return Err(api_err("schema"));
         }
         Ok(book)
+    }
+
+    /// Price of the last trade (`GET /last-trade-price`), also of a market that is closed.
+    /// `None` when nothing was ever traded.
+    pub async fn get_last_trade_price(&self, token_id: &str) -> Result<Option<Decimal>, BotError> {
+        let tid = Wire::uint_str(Some(&Value::String(token_id.to_owned())))?;
+        let val = self
+            .transport
+            .get_json(
+                PolymarketService::Clob,
+                "/last-trade-price",
+                &[("token_id", &tid)],
+                RequestAuth::None,
+                false,
+            )
+            .await?;
+        let row = Wire::mapping(Some(&val))?;
+        // Without a trade the venue answers 0.5 and no side.
+        if row
+            .get("side")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .is_empty()
+        {
+            return Ok(None);
+        }
+        Wire::decimal(row.get("price"), false).map(Some)
     }
 
     /// Batch-fetch public orderbooks (`POST /books`).
@@ -1623,144 +1648,6 @@ impl PolymarketClobClient {
         self.update_balance_allowance(BalanceAssetType::Collateral, signature_type, now_unix_secs)
             .await
     }
-
-    /// Send `POST /v1/heartbeats`, recovering once when Polymarket CLOB responds HTTP `400`
-    /// with a rotated `heartbeat_id` (`{"error_msg":"Invalid Heartbeat ID","heartbeat_id":"..."}`).
-    pub async fn post_heartbeat(
-        &self,
-        heartbeat_id: Option<&str>,
-        now_unix_secs: i64,
-    ) -> Result<String, BotError> {
-        match self
-            .post_heartbeat_single_shot(heartbeat_id.unwrap_or(""), now_unix_secs)
-            .await
-        {
-            Ok(next_id) => Ok(next_id),
-            Err(failure) => {
-                if let Some(fields) = failure.safe_fields
-                    && fields.status == 400
-                    && let Some(rotated_id) = fields.heartbeat_id
-                {
-                    return self
-                        .post_heartbeat_single_shot(&rotated_id, now_unix_secs)
-                        .await
-                        .map_err(|f| f.error);
-                }
-                Err(failure.error)
-            }
-        }
-    }
-
-    pub async fn send_heartbeat(
-        &self,
-        heartbeat_id: Option<&str>,
-        now_unix_secs: i64,
-    ) -> Result<String, BotError> {
-        self.post_heartbeat(heartbeat_id, now_unix_secs).await
-    }
-
-    async fn post_heartbeat_single_shot(
-        &self,
-        heartbeat_id: &str,
-        now_unix_secs: i64,
-    ) -> Result<String, crate::adapters::polymarket::transport::PolymarketTransportFailure> {
-        let session = self.require_l2()?;
-        let path = "/v1/heartbeats";
-        let body = serde_json::to_vec(&serde_json::json!({
-            "heartbeat_id": heartbeat_id,
-        }))
-        .map_err(|_| api_err("input"))?;
-        let headers = build_clob_l2_headers(
-            session.owner_address,
-            &session.credentials,
-            now_unix_secs,
-            "POST",
-            path,
-            &body,
-        )?;
-        let val = self
-            .transport
-            .mutate_json_detailed(
-                PolymarketService::Clob,
-                Method::POST,
-                path,
-                Some(body),
-                RequestAuth::ClobL2(headers),
-                false,
-                false,
-                None,
-            )
-            .await?;
-        let row = Wire::mapping(Some(&val))?;
-        Ok(Wire::text(
-            row.get("heartbeat_id").or_else(|| row.get("heartbeatId")),
-            128,
-            false,
-        )?)
-    }
-}
-
-/// Continuously maintain Polymarket CLOB order heartbeats (`POST /v1/heartbeats`) at `interval`,
-/// rotating `heartbeat_id` (including automatic HTTP `400` mismatch recovery) and recovering from
-/// transient network/HTTP errors with bounded backoff until `stop_rx` fires.
-pub async fn run_clob_heartbeat_loop(
-    clob: Arc<PolymarketClobClient>,
-    interval: Duration,
-    mut stop_rx: tokio::sync::watch::Receiver<bool>,
-) -> Result<(), BotError> {
-    if interval.is_zero() || interval > Duration::from_secs(60) {
-        return Err(api_err("input"));
-    }
-    if *stop_rx.borrow() {
-        return Ok(());
-    }
-
-    let mut current_heartbeat_id: Option<String> = None;
-    let mut err_backoff = interval
-        .min(Duration::from_secs(2))
-        .max(Duration::from_millis(250));
-    let max_err_backoff = Duration::from_secs(30);
-    loop {
-        if *stop_rx.borrow() {
-            return Ok(());
-        }
-        let now_unix_secs = chrono::Utc::now().timestamp();
-        let wait_duration = match clob
-            .post_heartbeat(current_heartbeat_id.as_deref(), now_unix_secs)
-            .await
-        {
-            Ok(next_id) => {
-                current_heartbeat_id = Some(next_id);
-                err_backoff = interval
-                    .min(Duration::from_secs(2))
-                    .max(Duration::from_millis(250));
-                interval
-            }
-            Err(BotError::PolymarketApi {
-                status: Some(401 | 403),
-                ..
-            }) => {
-                // Auth failure on L2 session is non-transient; surface it so caller can refresh L2 creds.
-                return Err(api_err("auth"));
-            }
-            Err(err) => {
-                tracing::warn!(error = %err, "clob_heartbeat_transient_error");
-                current_heartbeat_id = None;
-                let sleep_for = err_backoff;
-                err_backoff = (err_backoff * 2).min(max_err_backoff);
-                sleep_for
-            }
-        };
-
-        tokio::select! {
-            _ = tokio::time::sleep(wait_duration) => {}
-            changed = stop_rx.changed() => {
-                if changed.is_err() || *stop_rx.borrow() {
-                    return Ok(());
-                }
-            }
-        }
-    }
 }
 
 fn build_wire_order_entry(
@@ -2284,11 +2171,11 @@ pub fn parse_clob_trade(val: &Value) -> Result<ClobTradeFill, BotError> {
 mod tests {
     use super::*;
     use axum::Router;
-    use axum::extract::State;
+
     use axum::http::StatusCode;
-    use axum::routing::{delete, get, post};
+    use axum::routing::{delete, get};
     use std::str::FromStr;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use tokio::net::TcpListener;
 
     use crate::adapters::polymarket::transport::{PolymarketOrigins, RequestBudget};
@@ -2315,39 +2202,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn post_heartbeat_rotates_on_http_400_and_v2_fee_curve_parses() {
-        let hb_hits = Arc::new(AtomicUsize::new(0));
-        let hb_hits_state = Arc::clone(&hb_hits);
-
+    async fn v2_fee_curve_binary_outcomes_and_missing_prices_parse() {
         let app = Router::new()
-            .route(
-                "/v1/heartbeats",
-                post(
-                    move |State(counter): State<Arc<AtomicUsize>>, body: String| async move {
-                        let n = counter.fetch_add(1, Ordering::SeqCst);
-                        let req: Value = serde_json::from_str(&body).expect("hb json");
-                        if n == 0 {
-                            assert_eq!(req["heartbeat_id"].as_str(), Some("stale-hb"));
-                            (
-                                StatusCode::BAD_REQUEST,
-                                [("content-type", "application/json")],
-                                serde_json::json!({
-                                    "error_msg": "Invalid Heartbeat ID",
-                                    "heartbeat_id": "rotated-hb-1"
-                                })
-                                .to_string(),
-                            )
-                        } else {
-                            assert_eq!(req["heartbeat_id"].as_str(), Some("rotated-hb-1"));
-                            (
-                                StatusCode::OK,
-                                [("content-type", "application/json")],
-                                serde_json::json!({"heartbeat_id": "rotated-hb-2"}).to_string(),
-                            )
-                        }
-                    },
-                ),
-            )
             .route(
                 "/clob-markets/0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 get(|| async move {
@@ -2392,8 +2248,7 @@ mod tests {
                         "OK".to_owned(),
                     )
                 }),
-            )
-            .with_state(hb_hits_state);
+            );
 
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("addr");
@@ -2402,13 +2257,6 @@ mod tests {
         });
 
         let client = dummy_clob_client(&format!("http://{addr}"));
-        let next_hb = client
-            .post_heartbeat(Some("stale-hb"), 1_765_000_000)
-            .await
-            .expect("heartbeat rotated");
-        assert_eq!(next_hb, "rotated-hb-2");
-        assert_eq!(hb_hits.load(Ordering::SeqCst), 2);
-
         let cond = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         let v2 = client.get_clob_market_v2(cond).await.expect("v2 market");
         assert_eq!(

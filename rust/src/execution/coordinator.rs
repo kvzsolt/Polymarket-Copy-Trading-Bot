@@ -59,6 +59,20 @@ use crate::storage::postgres::risk_repos::{
     TradingAccountControlRepo,
 };
 
+/// What was read about the held positions before the account is locked for a BUY.
+#[derive(Debug, Default)]
+struct BuyPreparation {
+    /// Fee of selling each held outcome.
+    held_fee_rates: HashMap<String, Decimal>,
+    /// Last trade price of the held outcomes nobody bids for.
+    last_prices: HashMap<String, Decimal>,
+    target_event_metadata_verified: bool,
+}
+
+/// An accepted order the venue neither lists nor reports trades for counts as gone after this.
+const UNLISTED_ORDER_SECONDS: i64 = 120;
+/// The same when some of its trades are listed; more of them may still follow.
+const UNLISTED_FILLED_ORDER_SECONDS: i64 = 10;
 /// Decimal places to which the venue rounds a taker fee.
 const VENUE_FEE_DECIMALS: u32 = 5;
 /// Reconciliation code of a fill whose market fee schedule could not be read.
@@ -259,7 +273,7 @@ impl ExecutionCoordinator {
         &self,
         req: &CopyOrderExecutionRequest,
         resolved_venue_ev: Option<&VenueFeeCurveEvidence>,
-    ) -> BotResult<(HashMap<String, Decimal>, bool)> {
+    ) -> BotResult<BuyPreparation> {
         let mut held_tokens: Vec<(String, String)> = Vec::new();
         let mut market_tokens: HashMap<String, String> = HashMap::new();
         if !req.condition_id.trim().is_empty() && !req.token_id.trim().is_empty() {
@@ -270,6 +284,7 @@ impl ExecutionCoordinator {
             "SELECT DISTINCT token_id, condition_id
              FROM positions
              WHERE user_id = $1 AND ABS(size_tokens::numeric) > 0.000001
+               AND lifecycle <> 'settled'
              LIMIT 1000",
         )
         .bind(&req.user_id)
@@ -420,23 +435,29 @@ impl ExecutionCoordinator {
             }
         }
 
-        self.read_missing_books(held).await;
-        Ok((held_fee_rates, target_event_metadata_verified))
+        let last_prices = self.read_missing_books(held).await;
+        Ok(BuyPreparation {
+            held_fee_rates,
+            last_prices,
+            target_event_metadata_verified,
+        })
     }
 
-    /// Read the books of held positions the price stream has not delivered yet.
+    /// Read the books of held positions the price stream has not delivered yet, and the last
+    /// trade price of every position nobody bids for.
     ///
     /// A position bought seconds ago is not on the stream, and without its bids the account
-    /// cannot be valued and every further BUY would be refused. Reads that miss the deadline are
+    /// cannot be valued and every further BUY would be refused. The same holds for a market that
+    /// ended and waits for its result, which can take hours. Reads that miss the deadline are
     /// dropped; the valuation then refuses the BUY as before.
-    async fn read_missing_books(&self, tokens: Vec<String>) {
-        let missing = tokens
-            .into_iter()
-            .filter(|token| self.market_store.lacks_streamed_book(token));
-        let reads = futures_util::stream::iter(missing).for_each_concurrent(
+    async fn read_missing_books(&self, tokens: Vec<String>) -> HashMap<String, Decimal> {
+        let last_prices = parking_lot::Mutex::new(HashMap::new());
+        let reads = futures_util::stream::iter(tokens).for_each_concurrent(
             HELD_BOOK_READS,
             async |token| {
-                if let Ok(book) = self.gateway.get_orderbook(&token).await {
+                if self.market_store.lacks_streamed_book(&token)
+                    && let Ok(book) = self.gateway.get_orderbook(&token).await
+                {
                     self.market_store.fill_missing_book(
                         &token,
                         tradable_levels(&book.bids),
@@ -444,9 +465,20 @@ impl ExecutionCoordinator {
                         Instant::now(),
                     );
                 }
+                let bids = self.market_store.get_executable_bid_depth(
+                    &token,
+                    &self.freshness_policy,
+                    Instant::now(),
+                );
+                if bids.is_err()
+                    && let Ok(Some(price)) = self.gateway.get_last_trade_price(&token).await
+                {
+                    last_prices.lock().insert(token, price);
+                }
             },
         );
         let _ = tokio::time::timeout(HELD_BOOKS_DEADLINE, reads).await;
+        last_prices.into_inner()
     }
 
     /// Atomically serialize BUY exposure admission, persistent loss-authority evaluation, and
@@ -464,8 +496,7 @@ impl ExecutionCoordinator {
         now_epoch: i64,
         res_meta: Value,
         resolved_builder_ev: Option<&BuilderFeeEvidence>,
-        held_fee_rates: &HashMap<String, Decimal>,
-        target_event_metadata_verified: bool,
+        prepared: &BuyPreparation,
     ) -> BotResult<OrderReservationRow> {
         let mut tx = self.pool.begin().await.map_err(|e| {
             BotError::Storage(format!("begin serialized buy admission tx failed: {e}"))
@@ -529,47 +560,38 @@ impl ExecutionCoordinator {
                 if *pos_shares <= Decimal::ZERO {
                     continue;
                 }
-                let liq_fee_rate = if let Some(&rate) = held_fee_rates.get(pos_token) {
-                    rate
-                } else if req.live {
-                    valuation_complete = false;
-                    break;
-                } else {
-                    Decimal::new(2, 2)
-                };
-                match self.market_store.get_executable_bid_depth(
+                let bids = self.market_store.get_executable_bid_depth(
                     pos_token,
                     &freshness_policy,
                     mono_now,
-                ) {
-                    Ok(bids) => {
-                        match LiquidationMarkPolicy::net_liquidation_value(
-                            *pos_shares,
-                            &bids,
-                            liq_fee_rate,
-                            liq_builder_bps,
-                        ) {
-                            Ok(net_val) => {
-                                liquidation_value_usdc += net_val;
-                            }
-                            Err(_) => {
-                                valuation_complete = false;
-                                break;
-                            }
-                        }
-                    }
-                    Err(_) => {
-                        valuation_complete = false;
-                        break;
-                    }
-                }
+                );
+                let fee_rate = prepared.held_fee_rates.get(pos_token);
+                let value = match (bids, fee_rate) {
+                    (Ok(bids), Some(fee_rate)) => LiquidationMarkPolicy::net_liquidation_value(
+                        *pos_shares,
+                        &bids,
+                        *fee_rate,
+                        liq_builder_bps,
+                    )
+                    .ok(),
+                    (Ok(_), None) => None,
+                    (Err(_), _) => prepared
+                        .last_prices
+                        .get(pos_token)
+                        .map(|price| *pos_shares * *price),
+                };
+                let Some(value) = value else {
+                    valuation_complete = false;
+                    break;
+                };
+                liquidation_value_usdc += value;
             }
             if !valuation_complete {
                 return Err(BotError::Risk(
                     "account_loss_liquidation_valuation_unavailable".into(),
                 ));
             }
-            let equity_est = reconciled_cash + liquidation_value_usdc;
+            let equity_est = reconciled_cash + liquidation_value_usdc + exp_snap.unredeemed_usdc;
 
             // Evaluate persistent `NewBuyLossAuthority` inside the SAME locked transaction.
             // Every persisted loss-state transition (both breaches AND new high-water peaks)
@@ -638,7 +660,7 @@ impl ExecutionCoordinator {
                         let adm_snap = AccountAdmissionSnapshot {
                             observed_at: exp_snap.latest_cash_observed_at.unwrap_or(req.now),
                             coverage_complete: exp_snap.exposure_coverage_complete
-                                && target_event_metadata_verified,
+                                && prepared.target_event_metadata_verified,
                             cash_before_reservations: Some(base_cash),
                             cash_change_since_observation: cash_delta,
                             active_reserved_cash: exp_snap.active_reserved_cash_usdc,
@@ -902,18 +924,38 @@ impl ExecutionCoordinator {
 
         // 2. MarketStateStore executable quote + tick metadata + BookSpreadGate check.
         let mono_now = Instant::now();
-        let quote = self
-            .market_store
-            .get_executable_quote(&req.token_id, &self.freshness_policy, mono_now)
-            .map_err(|reason| BotError::Risk(format!("market_quote_unavailable:{reason}")))?;
         let tick = self
             .market_store
             .get_tick(&req.token_id)
             .ok_or_else(|| BotError::TickSizeUnavailable(req.token_id.clone()))?;
-
-        self.spread_gate
-            .check_execution_book(Some(quote.best_bid), Some(quote.best_ask), tick.tick_size)
-            .map_err(|code| BotError::Risk(code.to_owned()))?;
+        let unavailable =
+            |reason: &str| BotError::Risk(format!("market_quote_unavailable:{reason}"));
+        // The best price on the other side. An exit needs a buyer and nothing else: a wide or
+        // one-sided book is no reason to keep the position.
+        let best_price = match req.side {
+            OrderSide::Buy => {
+                let quote = self
+                    .market_store
+                    .get_executable_quote(&req.token_id, &self.freshness_policy, mono_now)
+                    .map_err(unavailable)?;
+                self.spread_gate
+                    .check_execution_book(
+                        Some(quote.best_bid),
+                        Some(quote.best_ask),
+                        tick.tick_size,
+                    )
+                    .map_err(|code| BotError::Risk(code.to_owned()))?;
+                quote.best_ask
+            }
+            OrderSide::Sell => {
+                self.market_store
+                    .get_executable_bid_depth(&req.token_id, &self.freshness_policy, mono_now)
+                    .map_err(unavailable)?
+                    .first()
+                    .ok_or_else(|| unavailable("bid_depth_empty"))?
+                    .price
+            }
+        };
 
         // 3. Conservative price quantization, raw micro-amounts, and `FeeReservationEngine` quote.
         let raw_limit_price = match req.price_limit_override {
@@ -924,12 +966,12 @@ impl ExecutionCoordinator {
                     OrderSide::Buy => {
                         let factor = Decimal::from(10_000_u32.saturating_add(req.max_slippage_bps))
                             / bps_denom;
-                        (quote.best_ask * factor).min(Decimal::ONE - tick.tick_size)
+                        (best_price * factor).min(Decimal::ONE - tick.tick_size)
                     }
                     OrderSide::Sell => {
                         let factor = Decimal::from(10_000_u32.saturating_sub(req.max_slippage_bps))
                             / bps_denom;
-                        (quote.best_bid * factor).max(tick.tick_size)
+                        (best_price * factor).max(tick.tick_size)
                     }
                 }
             }
@@ -1064,14 +1106,17 @@ impl ExecutionCoordinator {
         };
 
         // 3b. Off-lock BUY metadata & per-held-token fee preparation (BEFORE acquiring DB locks).
-        let (held_fee_rates, target_event_metadata_verified) = if req.side == OrderSide::Buy
+        let prepared = if req.side == OrderSide::Buy
             && req.purpose == SubmissionPurpose::Standard
             && (self.account_risk_admission.is_some() || self.account_loss_policy.is_some())
         {
             self.prepare_buy_risk_evidence(req, resolved_venue_ev.as_ref())
                 .await?
         } else {
-            (HashMap::new(), true)
+            BuyPreparation {
+                target_event_metadata_verified: true,
+                ..BuyPreparation::default()
+            }
         };
 
         // 4. Claim `IntentRegistry` per-scope guard.
@@ -1122,8 +1167,7 @@ impl ExecutionCoordinator {
                     now_epoch,
                     res_meta,
                     resolved_builder_ev.as_ref(),
-                    &held_fee_rates,
-                    target_event_metadata_verified,
+                    &prepared,
                 )
                 .await
             }
@@ -1758,6 +1802,7 @@ impl VenueReconciler {
                  o.status,
                  o.matched_total,
                  o.request_json,
+                 EXTRACT(EPOCH FROM o.created_at)::bigint AS placed_at,
                  r.id AS res_id,
                  r.order_intent_key AS res_intent_key,
                  r.condition_id AS res_condition_id,
@@ -1900,6 +1945,7 @@ impl VenueReconciler {
                         &condition_id,
                         &token_id,
                         maker_opt,
+                        r.get("placed_at"),
                         now_epoch,
                     )
                     .await
@@ -2078,6 +2124,7 @@ impl VenueReconciler {
         condition_id: &str,
         token_id: &str,
         maker_address: Option<&str>,
+        placed_at: i64,
         now_epoch: i64,
     ) -> BotResult<FourProbeOrderEvidence> {
         let direct_opt: Option<ClobOrderRecord> =
@@ -2112,6 +2159,7 @@ impl VenueReconciler {
         let mut has_pending_trades = false;
         let mut confirmed_shares = Decimal::ZERO;
         let mut confirmed_notional = Decimal::ZERO;
+        let mut failed_shares = Decimal::ZERO;
         let mut known_fee_sum = Decimal::ZERO;
         let mut taker_rate: Option<Decimal> = None;
 
@@ -2168,7 +2216,9 @@ impl VenueReconciler {
                                 RoundingStrategy::MidpointAwayFromZero,
                             );
                     }
-                } else if st_uc != "FAILED" && st_uc != "REJECTED" && st_uc != "CANCELLED" {
+                } else if matches!(st_uc.as_str(), "FAILED" | "REJECTED" | "CANCELLED") {
+                    failed_shares += f.size;
+                } else {
                     has_pending_trades = true;
                 }
             }
@@ -2188,12 +2238,27 @@ impl VenueReconciler {
                     && !is_open_in_book
                     && !has_pending_trades
                     && ord.size_matched > Decimal::ZERO
-                    && confirmed_shares >= ord.size_matched;
+                    && confirmed_shares + failed_shares >= ord.size_matched;
                 let is_term =
                     mapped.is_some_and(OrderLifecycleStatus::is_terminal) || matched_and_confirmed;
-                (is_term, ord.size_matched)
+                // A trade that failed on the chain is final and moved nothing. Still waiting for
+                // it would keep the market blocked for good.
+                let matched = (ord.size_matched - failed_shares).max(Decimal::ZERO);
+                (is_term, matched)
             }
-            None => (!is_open_in_book && !has_pending_trades, Decimal::ZERO),
+            // The venue shows an order it accepted only after a moment. Until then its absence
+            // says nothing, and a filled order must not be booked as cancelled.
+            None => {
+                let grace = if confirmed_shares > Decimal::ZERO {
+                    UNLISTED_FILLED_ORDER_SECONDS
+                } else {
+                    UNLISTED_ORDER_SECONDS
+                };
+                let is_term = !is_open_in_book
+                    && !has_pending_trades
+                    && now_epoch.saturating_sub(placed_at) >= grace;
+                (is_term, Decimal::ZERO)
+            }
         };
 
         Ok(FourProbeOrderEvidence {
@@ -2945,17 +3010,6 @@ mod tests {
                 .len(),
             1
         );
-        let spend = ExtendedCopyTaskRepo::get_task_spend_totals(
-            &pool,
-            "task-ext-1",
-            Some(&user_scope),
-            Some(&cond_id),
-            Utc::now(),
-        )
-        .await
-        .unwrap();
-        assert_eq!(spend.spent_total_usdc, Decimal::ZERO);
-
         let (watch_tx, watch_rx) = watch::channel(Vec::<String>::new());
         let sub_rec = SubscriptionReconciler::new(Arc::clone(&pool), watch_tx);
         let watched_tokens = sub_rec.reconcile_once().await.unwrap();

@@ -148,6 +148,17 @@ impl IntentRegistry {
         Ok(())
     }
 
+    /// Whether an earlier order of this position is still without a final result.
+    #[must_use]
+    pub fn is_busy(&self, scope: &PositionScope) -> bool {
+        // The holder is copied first: the two maps must not be locked at the same time.
+        let holder = self
+            .active_scopes
+            .get(scope)
+            .map(|entry| entry.intent_key.clone());
+        holder.is_some_and(|key| !self.states.get(&key).is_some_and(|st| st.is_terminal()))
+    }
+
     /// Return `(reserved_usdc, reserved_shares)` currently held in-memory on `scope`.
     #[must_use]
     pub fn reserved_for_scope(&self, scope: &PositionScope) -> (Decimal, Decimal) {

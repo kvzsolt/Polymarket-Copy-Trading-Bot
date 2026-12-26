@@ -25,8 +25,8 @@ use pmcopy_engine::policy::runtime::{
 use pmcopy_engine::policy::sizing_v5::{CopySizingEngine, CopySizingPolicy, CopySizingRequest};
 use pmcopy_engine::risk::{
     AccountAdmissionSnapshot, AccountLossPolicy, AccountLossState, AccountRiskAdmission,
-    ActiveLotSellClaim, CircuitBreaker, CircuitState, FullRiskExitArbitrator,
-    LiquidationMarkPolicy, NewBuyLossAuthority, SubmissionPurpose, TradingPermissionService,
+    CircuitBreaker, CircuitState, LiquidationMarkPolicy, NewBuyLossAuthority, SubmissionPurpose,
+    TradingPermissionService,
 };
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
@@ -465,39 +465,6 @@ fn protective_exits_lot_reducer_arbitrator_loss_authority_and_trading_permission
     let encoded_targets =
         RiskLotCodec::encode_pending(&reduced.lot.pending_exits, &reduced.lot.retired_exits);
     assert!(encoded_targets.contains("protective_exit_targets.v2"));
-
-    // `FullRiskExitArbitrator` cancels 1 partial layer round-robin, never cancels leader `COPY_SELL`,
-    // and allocates `protective-free:<sha256>` for remaining free shares!
-    let arb = FullRiskExitArbitrator::new();
-    let claims = vec![
-        ActiveLotSellClaim {
-            reservation_id: "res-leader-sell".into(),
-            order_id: Some("ord-1".into()),
-            shares: Decimal::from(10),
-            partial_layer: false,
-        },
-        ActiveLotSellClaim {
-            reservation_id: "res-partial-sl".into(),
-            order_id: Some("ord-2".into()),
-            shares: Decimal::from(5),
-            partial_layer: true,
-        },
-    ];
-    let arb_out = arb
-        .arbitrate(&reduced.lot, &policy, Decimal::new(38, 2), &claims)
-        .unwrap();
-    assert_eq!(
-        arb_out.cancel_partial_reservation_id.as_deref(),
-        Some("res-partial-sl")
-    );
-    assert_eq!(arb_out.free_shares_to_exit, Decimal::from(10));
-    assert!(
-        arb_out
-            .free_allocation_id
-            .as_deref()
-            .unwrap()
-            .starts_with("protective-free:")
-    );
 
     // Conservative liquidation mark + Cash-neutral drawdown latching (`NewBuyLossAuthority`)!
     let liq = LiquidationMarkPolicy::net_liquidation_value(

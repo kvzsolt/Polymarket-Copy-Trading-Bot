@@ -4,9 +4,12 @@
 //! and the `:9102` health and metrics server.
 
 pub mod background;
+mod protection;
+pub mod settlement;
+mod startup;
 pub mod trader_tasks;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::str::FromStr;
@@ -25,9 +28,7 @@ use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
-use crate::adapters::polymarket::clob::{
-    ClobL2Session, PolymarketClobClient, run_clob_heartbeat_loop,
-};
+use crate::adapters::polymarket::clob::{ClobL2Session, PolymarketClobClient};
 use crate::adapters::polymarket::data::PolymarketDataClient;
 use crate::adapters::polymarket::gamma::PolymarketGammaClient;
 use crate::adapters::polymarket::gateway::{ClobGateway, DirectClobGateway, PaperExecutionGateway};
@@ -56,28 +57,30 @@ use crate::enrichment::{
     SourceEventEnricher,
 };
 use crate::error::{BotError, BotResult};
-use crate::execution::IntentRegistry;
 use crate::execution::coordinator::{
     CopyOrderExecutionOutcome, CopyOrderExecutionRequest, ExecutionCoordinator,
     ExecutionSignerMode, VenueReconciler,
 };
+use crate::execution::{IntentRegistry, PositionScope};
 use crate::market_data::service::{MarketDataService, SubscriptionReconciler};
-use crate::market_data::store::{MarketFreshnessPolicy, MarketStateStore};
+use crate::market_data::store::MarketStateStore;
 use crate::math::units::{Bytes32, EvmAddress, OrderSide};
 use crate::policy::domain::{
     CopyTask, SourceTrade, TaskAdmissionContext, TaskDetectionMode, TaskRunMode,
 };
-use crate::policy::protective::{FillRiskLot, ProtectiveExitEngine, ProtectiveRiskPolicy};
 use crate::policy::runtime::{CopyTaskRuntimeCoordinator, ExecutableQuote};
 use crate::policy::sizing_v5::CopySizingRequest;
 use crate::risk::{
-    AccountCapPolicy, AccountLossPolicy, AccountRiskAdmission, FullRiskExitArbitrator,
-    SubmissionPurpose, TradingPermissionService,
+    AccountCapPolicy, AccountLossPolicy, AccountRiskAdmission, SubmissionPurpose,
+    TradingPermissionService,
 };
 use crate::runtime::background::{
-    ManualSyncService, check_fak_partial_fills_once, evaluate_conditional_strategies_once,
-    refresh_account_cash_observation_once, warm_presign_pool_once,
+    ManualSyncService, check_fak_partial_fills_once, refresh_account_cash_observation_once,
+    warm_presign_pool_once,
 };
+use crate::runtime::protection::{ExitMonitor, release_expired_reservations};
+use crate::runtime::settlement::settle_resolved_positions;
+use crate::runtime::startup::take_over_account;
 use crate::signing::eip712::LocalEoaSigner;
 use crate::signing::presign::PreSignPool;
 use crate::storage::postgres::claim_trading_mode;
@@ -86,11 +89,14 @@ use crate::storage::postgres::locks_and_repos::{
     AccountOwnerLease, AccountOwnershipRepo, OrdersAndFillsRepo, ReservationsRepo,
     TradingControlRepo,
 };
-use crate::storage::postgres::risk_repos::{ReentryLocksRepo, RiskLotsRepo};
+use crate::storage::postgres::position_ledger::PositionLedger;
+use crate::storage::postgres::risk_repos::ReentryLocksRepo;
 use crate::telemetry::{ReadinessTracker, TelemetryEventType, TelemetryHub, build_health_router};
 
 /// How often the venue is told to read the wallet's on-chain allowance again.
 const ALLOWANCE_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
+/// How often held markets are checked for a result.
+const SETTLEMENT_INTERVAL: Duration = Duration::from_secs(60);
 /// Failed balance reads in a row after which the bot reports the venue API as down.
 const CASH_READ_FAILURES: u32 = 3;
 
@@ -162,6 +168,45 @@ pub fn build_l2_session(cfg: &AppConfig) -> Option<ClobL2Session> {
         owner_address,
         credentials: creds,
     })
+}
+
+/// API credentials of the venue: from the settings, or derived from the key of a live bot.
+///
+/// # Errors
+/// Returns an error when the venue gives a live bot no credentials.
+pub async fn obtain_l2_session(
+    cfg: &AppConfig,
+    transport: &PolymarketHttpTransport,
+    signer_mode: &ExecutionSignerMode,
+) -> BotResult<Option<ClobL2Session>> {
+    let configured = build_l2_session(cfg);
+    let ExecutionSignerMode::Local(signer) = signer_mode else {
+        return Ok(configured);
+    };
+    if configured.is_some() {
+        return Ok(configured);
+    }
+    let venue = PolymarketClobClient::new(transport.clone(), None);
+    let now = Utc::now().timestamp();
+    let existing = venue
+        .obtain_l2_credentials_local(signer, POLYGON_CHAIN_ID, now, 0, false)
+        .await;
+    let credentials = match existing {
+        Ok(credentials) => credentials,
+        // This wallet has no API key yet, so create the first one.
+        Err(_) => venue
+            .obtain_l2_credentials_local(signer, POLYGON_CHAIN_ID, now, 0, true)
+            .await
+            .map_err(|error| {
+                BotError::CredentialUnavailable(format!(
+                    "Polymarket gave no API credentials for the wallet: {error}"
+                ))
+            })?,
+    };
+    Ok(Some(ClobL2Session {
+        owner_address: signer.address(),
+        credentials,
+    }))
 }
 
 /// Active running handle returned by `BotRuntimeEngine::start`.
@@ -271,33 +316,7 @@ impl BotRuntimeEngine {
             }
         };
 
-        // The API credentials of the venue come from the settings or are derived from the key.
-        let mut l2_session = build_l2_session(&cfg);
-        if l2_session.is_none()
-            && let ExecutionSignerMode::Local(signer) = &signer_mode
-        {
-            let venue = PolymarketClobClient::new(transport.clone(), None);
-            let now_secs = Utc::now().timestamp();
-            let existing = venue
-                .obtain_l2_credentials_local(signer, POLYGON_CHAIN_ID, now_secs, 0, false)
-                .await;
-            let credentials = match existing {
-                Ok(credentials) => credentials,
-                // This wallet has no API key yet, so create the first one.
-                Err(_) => venue
-                    .obtain_l2_credentials_local(signer, POLYGON_CHAIN_ID, now_secs, 0, true)
-                    .await
-                    .map_err(|error| {
-                        BotError::CredentialUnavailable(format!(
-                            "Polymarket gave no API credentials for the wallet: {error}"
-                        ))
-                    })?,
-            };
-            l2_session = Some(ClobL2Session {
-                owner_address: signer.address(),
-                credentials,
-            });
-        }
+        let l2_session = obtain_l2_session(&cfg, &transport, &signer_mode).await?;
 
         let clob_client = Arc::new(PolymarketClobClient::new(
             transport.clone(),
@@ -447,33 +466,9 @@ impl BotRuntimeEngine {
                 &funder_hex,
             )
             .await?;
-            let owner_instance_id = Uuid::new_v4();
-            let lease = AccountOwnershipRepo::acquire_lease(
-                &pool_arc,
-                canonical_id,
-                rev,
-                owner_instance_id,
-                60,
-            )
-            .await?;
-            if let Err(err) = venue_reconciler
-                .reconcile_pending_orders_for_user(&funder_hex, false)
-                .await
-            {
-                let _ = AccountOwnershipRepo::release_lease(&pool_arc, &lease).await;
-                return Err(err);
-            }
-            let active_lease = match AccountOwnershipRepo::activate_lease_after_recovery(
-                &pool_arc, &lease,
-            )
-            .await
-            {
-                Ok(promoted) => promoted,
-                Err(err) => {
-                    let _ = AccountOwnershipRepo::release_lease(&pool_arc, &lease).await;
-                    return Err(err);
-                }
-            };
+            let active_lease =
+                take_over_account(&pool_arc, &venue_reconciler, canonical_id, rev, &funder_hex)
+                    .await?;
             initial_lease = Some(active_lease);
         }
         readiness.set_flag("reconciler_ok", true);
@@ -681,27 +676,10 @@ impl BotRuntimeEngine {
             ));
         }
 
-        // 5. `clob-heartbeat-loop` (live mode with L2 credentials)
         let is_live = self.cfg.trading_mode() == "live";
         if is_live && self.l2_session.is_some() {
-            let clob = Arc::clone(&self.clob_client);
-            let readiness = Arc::clone(&self.readiness);
-            let stop_rx = shutdown_rx.clone();
-            worker_handles.push(supervise_worker(
-                "clob_heartbeat",
-                Arc::clone(&self.readiness),
-                Arc::clone(&self.telemetry),
-                stop_rx,
-                move |srx| {
-                    let clob = Arc::clone(&clob);
-                    let readiness = Arc::clone(&readiness);
-                    async move {
-                        readiness.set_flag("api_ok", true);
-                        readiness.set_flag("gateway_ok", true);
-                        run_clob_heartbeat_loop(clob, Duration::from_secs(5), srx).await
-                    }
-                },
-            ));
+            self.readiness.set_flag("api_ok", true);
+            self.readiness.set_flag("gateway_ok", true);
         }
 
         // 6. `subscription-reconciler` + `market-wss-supervisor`
@@ -1076,6 +1054,7 @@ impl BotRuntimeEngine {
                 policy_coordinator: Arc::clone(&self.policy_coordinator),
                 event_enricher: Arc::clone(&self.event_enricher),
                 execution_coordinator: Arc::clone(&self.execution_coordinator),
+                intent_registry: Arc::clone(&self.intent_registry),
                 held_lease: Arc::clone(&self.held_lease),
                 default_funder: self.default_funder,
                 default_owner: self.default_owner,
@@ -1091,74 +1070,93 @@ impl BotRuntimeEngine {
             }));
         }
 
-        // 9. `protective-risk-monitor`, `conditional-strategy-evaluator`, & `fak-recovery` supervised loop
+        // 9. `protective-risk-monitor` & `fak-recovery` supervised loop
         {
+            let owner = OrderOwner {
+                funder: self.default_funder,
+                signer: self.default_owner,
+                lease: Arc::clone(&self.held_lease),
+            };
             let pool = Arc::clone(&self.pool);
             let market_store = Arc::clone(&self.market_store);
-            let exec_coord = Arc::clone(&self.execution_coordinator);
-            let policy_coord = Arc::clone(&self.policy_coordinator);
+            let market_service = Arc::clone(&self.market_service);
+            let execution = Arc::clone(&self.execution_coordinator);
             let readiness = Arc::clone(&self.readiness);
             let telemetry = Arc::clone(&self.telemetry);
-            let held_lease = Arc::clone(&self.held_lease);
-            let default_funder = self.default_funder;
-            let default_owner = self.default_owner;
-            let rec_notify = Arc::clone(&reconcile_notify);
-            let stop_risk = shutdown_rx.clone();
+            let reconcile_notify = Arc::clone(&reconcile_notify);
             worker_handles.push(supervise_worker(
                 "protective_risk_monitor",
                 Arc::clone(&self.readiness),
                 Arc::clone(&self.telemetry),
-                stop_risk,
+                shutdown_rx.clone(),
                 move |mut srx| {
-                    let pool = Arc::clone(&pool);
-                    let market_store = Arc::clone(&market_store);
-                    let exec_coord = Arc::clone(&exec_coord);
-                    let policy_coord = Arc::clone(&policy_coord);
+                    let mut monitor = ExitMonitor {
+                        pool: Arc::clone(&pool),
+                        market_store: Arc::clone(&market_store),
+                        market_service: Arc::clone(&market_service),
+                        execution: Arc::clone(&execution),
+                        owner: owner.clone(),
+                        is_live,
+                        telemetry: Arc::clone(&telemetry),
+                        reconcile_notify: Arc::clone(&reconcile_notify),
+                        failures: HashMap::new(),
+                    };
                     let readiness = Arc::clone(&readiness);
-                    let telemetry = Arc::clone(&telemetry);
-                    let held_lease = Arc::clone(&held_lease);
-                    let rec_notify = Arc::clone(&rec_notify);
                     async move {
-                        let arbitrator = FullRiskExitArbitrator::new();
                         let mut ticker = tokio::time::interval(Duration::from_secs(2));
-                        ticker.tick().await;
+                        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                         loop {
                             tokio::select! {
-                                _ = srx.changed() => {
-                                    if *srx.borrow() {
-                                        return Ok(());
-                                    }
-                                }
-                                _ = ticker.tick() => {
-                                    let _ = run_protective_and_reservation_maintenance_once(
-                                        &pool,
-                                        &market_store,
-                                        &exec_coord,
-                                        &policy_coord,
-                                        &arbitrator,
-                                        &held_lease,
-                                        default_funder,
-                                        default_owner,
-                                        is_live,
-                                        &telemetry,
-                                        &rec_notify,
-                                    )
-                                    .await;
-                                    let _ = evaluate_conditional_strategies_once(
-                                        &pool,
-                                        &market_store,
-                                        &exec_coord,
-                                        &held_lease,
-                                        default_funder,
-                                        default_owner,
-                                        is_live,
-                                        &telemetry,
-                                        &rec_notify,
-                                    )
-                                    .await;
-                                    let _ = check_fak_partial_fills_once(&pool, &rec_notify).await;
-                                    readiness.record_risk_check_now();
-                                }
+                                _ = srx.wait_for(|&stop| stop) => return Ok(()),
+                                _ = ticker.tick() => {}
+                            }
+                            if let Err(error) = release_expired_reservations(&monitor.pool).await {
+                                tracing::warn!(%error, "expired reservations not released");
+                            }
+                            match monitor.check_once().await {
+                                Ok(()) => readiness.record_risk_check_now(),
+                                Err(error) => tracing::error!(%error, "open positions not checked"),
+                            }
+                            let _ = check_fak_partial_fills_once(
+                                &monitor.pool,
+                                &monitor.reconcile_notify,
+                            )
+                            .await;
+                        }
+                    }
+                },
+            ));
+        }
+
+        // Close the positions of markets that have a result.
+        {
+            let pool = Arc::clone(&self.pool);
+            let gamma = Arc::clone(&self.gamma_client);
+            let telemetry = Arc::clone(&self.telemetry);
+            let user_id = resolve_follower_user_id("", self.default_funder);
+            worker_handles.push(supervise_worker(
+                "settlement",
+                Arc::clone(&self.readiness),
+                Arc::clone(&self.telemetry),
+                shutdown_rx.clone(),
+                move |mut srx| {
+                    let pool = Arc::clone(&pool);
+                    let gamma = Arc::clone(&gamma);
+                    let telemetry = Arc::clone(&telemetry);
+                    let user_id = user_id.clone();
+                    async move {
+                        let mut ticker = tokio::time::interval(SETTLEMENT_INTERVAL);
+                        loop {
+                            tokio::select! {
+                                _ = srx.wait_for(|&stop| stop) => return Ok(()),
+                                _ = ticker.tick() => {}
+                            }
+                            if let Err(error) = settle_resolved_positions(
+                                &pool, &gamma, &telemetry, &user_id, !is_live,
+                            )
+                            .await
+                            {
+                                tracing::warn!(%error, "resolved markets not settled");
                             }
                         }
                     }
@@ -1206,10 +1204,13 @@ impl BotRuntimeEngine {
                                 .await
                                 .unwrap_or_default();
                             for uid in users {
-                                if let Ok(summary) = reconciler
+                                let reconciled = reconciler
                                     .reconcile_pending_orders_for_user(&uid, false)
-                                    .await
-                                {
+                                    .await;
+                                if let Err(error) = &reconciled {
+                                    tracing::warn!(%error, "open orders not reconciled");
+                                }
+                                if let Ok(summary) = reconciled {
                                     let count = summary
                                         .get("inspected_count")
                                         .and_then(Value::as_u64)
@@ -1438,7 +1439,7 @@ pub(crate) fn resolve_canonical_account_id(cfg: &AppConfig, funder_lc: &str) -> 
     )
 }
 
-fn build_execution_signer_mode(
+pub(crate) fn build_execution_signer_mode(
     cfg: &AppConfig,
     trading_mode: &str,
 ) -> BotResult<(
@@ -1537,6 +1538,7 @@ struct CopySignalWorkerContext {
     policy_coordinator: Arc<CopyTaskRuntimeCoordinator>,
     event_enricher: Arc<SourceEventEnricher>,
     execution_coordinator: Arc<ExecutionCoordinator>,
+    intent_registry: Arc<IntentRegistry>,
     held_lease: Arc<Mutex<Option<AccountOwnerLease>>>,
     default_funder: Option<EvmAddress>,
     default_owner: Option<EvmAddress>,
@@ -1546,121 +1548,235 @@ struct CopySignalWorkerContext {
     is_live: bool,
 }
 
+/// How a copy ended for now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CopyStep {
+    Done,
+    /// An earlier order in the same outcome has no final result yet.
+    Waiting,
+}
+
+/// The share of one task in a leader trade that could not be decided yet.
+///
+/// Leaders often leave a position in several fills within seconds. The second one has to wait for
+/// the order that copies the first, or the follower would keep what it sold.
+struct WaitingCopy {
+    task: CopyTask,
+    signal: Arc<OrderFilledSignal>,
+    enriched: Arc<EnrichedEventFields>,
+    event_id: String,
+    since: Instant,
+}
+
+/// Pause between two looks at the waiting copies.
+const WAITING_RETRY: Duration = Duration::from_millis(500);
+/// After this long a waiting copy is given up and reported.
+const WAITING_LIMIT: Duration = Duration::from_secs(600);
+
 async fn run_copy_execution_worker(
     ctx: CopySignalWorkerContext,
     mut signal_rx: mpsc::Receiver<OrderFilledSignal>,
     shutdown_rx: &mut watch::Receiver<bool>,
 ) {
+    let mut waiting: VecDeque<WaitingCopy> = VecDeque::new();
+    let mut retry = tokio::time::interval(WAITING_RETRY);
+    retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
-        let signal = tokio::select! {
+        tokio::select! {
             _ = shutdown_rx.changed() => {
                 if *shutdown_rx.borrow() {
                     break;
                 }
+            }
+            _ = retry.tick(), if !waiting.is_empty() => {
+                let copies = std::mem::take(&mut waiting);
+                run_copies(&ctx, copies, &mut waiting).await;
+            }
+            received = signal_rx.recv() => {
+                let Some(signal) = received else { break };
+                // Without the tasks nobody knows who copies this trade, so it waits as well.
+                let tasks = tokio::select! {
+                    _ = shutdown_rx.wait_for(|&stop| stop) => break,
+                    tasks = active_tasks(&ctx.pool) => tasks,
+                };
+                let copies = copies_of_signal(&ctx, signal, tasks).await;
+                run_copies(&ctx, copies, &mut waiting).await;
+            }
+        }
+    }
+}
+
+/// Read the active tasks, however long the database is away.
+async fn active_tasks(pool: &PgPool) -> Vec<CopyTask> {
+    loop {
+        match ExtendedCopyTaskRepo::list_active_tasks(pool).await {
+            Ok(tasks) => return tasks,
+            Err(error) => {
+                tracing::error!(%error, "leader trade waits for the database");
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        }
+    }
+}
+
+/// Look up the market of a leader trade and list the tasks that react to it.
+async fn copies_of_signal(
+    ctx: &CopySignalWorkerContext,
+    signal: OrderFilledSignal,
+    active_tasks: Vec<CopyTask>,
+) -> VecDeque<WaitingCopy> {
+    ctx.readiness.record_trade_poll_now();
+    let leader_hex = signal.leader_wallet.to_lower_hex();
+    let side_str = side_name(signal.side);
+    let event_id = signal.copy_event_id();
+
+    ctx.telemetry.emit(
+        TelemetryEventType::LeaderSignal,
+        "detection",
+        json!({
+            "event_id": event_id,
+            "leader": leader_hex,
+            "token_id": signal.token_id,
+            "side": side_str,
+            "size": signal.size.to_string(),
+            "price": signal.price.to_string(),
+            "provisional": signal.provisional,
+        }),
+    );
+
+    let matched_tasks: Vec<CopyTask> = active_tasks
+        .into_iter()
+        .filter(|t| {
+            // Pending fills exist for Flash only; Standard acts on the mined twin.
+            if signal.provisional && t.trade.detection_mode != TaskDetectionMode::Lightning {
+                return false;
+            }
+            t.leader_wallet.eq_ignore_ascii_case(&leader_hex)
+        })
+        .collect();
+
+    if signal.provisional && matched_tasks.is_empty() {
+        return VecDeque::new();
+    }
+
+    // enrich market metadata & leader cash/positions once per leader signal off the WS loop!
+    let cid_opt = Some(signal.condition_id.as_str()).filter(|cid| !cid.trim().is_empty());
+    let enriched = ctx
+        .event_enricher
+        .enrich_for_tasks(
+            &leader_hex,
+            &signal.token_id,
+            cid_opt,
+            signal.side,
+            &matched_tasks,
+            Utc::now(),
+            false,
+            false,
+        )
+        .await;
+
+    // The markets of these fills are kept subscribed, so only settled fills count.
+    if !signal.provisional {
+        let _ = record_leader_signal(&ctx.pool, &signal, &enriched, &event_id, side_str).await;
+    }
+
+    let (signal, enriched) = (Arc::new(signal), Arc::new(enriched));
+    let copies: VecDeque<WaitingCopy> = matched_tasks
+        .into_iter()
+        .filter(|task| match task.trade.run_mode {
+            // Monitor tasks record their decision in every mode and never order.
+            TaskRunMode::Monitor => true,
+            mode => ctx.is_live == (mode == TaskRunMode::Live),
+        })
+        .map(|task| WaitingCopy {
+            task,
+            signal: Arc::clone(&signal),
+            enriched: Arc::clone(&enriched),
+            event_id: event_id.clone(),
+            since: Instant::now(),
+        })
+        .collect();
+    if copies.is_empty() {
+        acknowledge(ctx, &signal);
+    }
+    copies
+}
+
+/// Until here a restart sends the signal again; the order intent keeps that harmless.
+fn acknowledge(ctx: &CopySignalWorkerContext, signal: &OrderFilledSignal) {
+    if let Err(error) = ctx.detection_state.lock().mark_delivered(signal) {
+        tracing::warn!(%error, "copied signal could not be acknowledged");
+    }
+}
+
+/// Try each copy once, in order. What cannot be decided yet goes to the end of `waiting`, and so
+/// does everything that would overtake it.
+async fn run_copies(
+    ctx: &CopySignalWorkerContext,
+    copies: VecDeque<WaitingCopy>,
+    waiting: &mut VecDeque<WaitingCopy>,
+) {
+    for copy in copies {
+        let overtakes = waiting.iter().any(|earlier| {
+            earlier.task.task_id == copy.task.task_id
+                && earlier.signal.token_id == copy.signal.token_id
+        });
+        let step = if overtakes {
+            Ok(CopyStep::Waiting)
+        } else {
+            evaluate_and_execute_for_task(
+                ctx,
+                &copy.task,
+                &copy.signal,
+                &copy.enriched,
+                &copy.event_id,
+                side_name(copy.signal.side),
+            )
+            .await
+        };
+        let failure = match step {
+            Ok(CopyStep::Done) => None,
+            // The database was away. An order that did leave is recognized by its intent.
+            Ok(CopyStep::Waiting) | Err(BotError::Storage(_))
+                if copy.since.elapsed() < WAITING_LIMIT =>
+            {
+                waiting.push_back(copy);
                 continue;
             }
-            sig_opt = signal_rx.recv() => {
-                match sig_opt {
-                    Some(s) => s,
-                    None => break,
-                }
-            }
+            Ok(CopyStep::Waiting) => Some("an earlier order has no result".to_owned()),
+            Err(error) => Some(error.to_string()),
         };
-
-        ctx.readiness.record_trade_poll_now();
-        let leader_hex = signal.leader_wallet.to_lower_hex();
-        let side_str = match signal.side {
-            OrderSide::Buy => "BUY",
-            OrderSide::Sell => "SELL",
-        };
-        let event_id = signal.copy_event_id();
-
-        ctx.telemetry.emit(
-            TelemetryEventType::LeaderSignal,
-            "detection",
-            json!({
-                "event_id": event_id,
-                "leader": leader_hex,
-                "token_id": signal.token_id,
-                "side": side_str,
-                "size": signal.size.to_string(),
-                "price": signal.price.to_string(),
-                "provisional": signal.provisional,
-            }),
-        );
-
-        let active_tasks = ExtendedCopyTaskRepo::list_active_tasks(&ctx.pool)
-            .await
-            .unwrap_or_default();
-
-        let matched_tasks: Vec<CopyTask> = active_tasks
-            .into_iter()
-            .filter(|t| {
-                // Pending fills exist for Flash only; Standard acts on the mined twin.
-                if signal.provisional && t.trade.detection_mode != TaskDetectionMode::Lightning {
-                    return false;
-                }
-                t.leader_wallet.eq_ignore_ascii_case(&leader_hex)
-            })
-            .collect();
-
-        if signal.provisional && matched_tasks.is_empty() {
-            continue;
+        if let Some(error) = failure {
+            tracing::error!(task_id = %copy.task.task_id, %error, "leader trade not copied");
+            ctx.telemetry.emit(
+                TelemetryEventType::TradeFailure,
+                "policy_runtime",
+                json!({"task_id": copy.task.task_id, "error": error}),
+            );
         }
-
-        // enrich market metadata & leader cash/positions once per leader signal off the WS loop!
-        let now = Utc::now();
-        let cid_opt = if signal.condition_id.trim().is_empty() {
-            None
-        } else {
-            Some(signal.condition_id.as_str())
-        };
-        let enriched = ctx
-            .event_enricher
-            .enrich_for_tasks(
-                &leader_hex,
-                &signal.token_id,
-                cid_opt,
-                signal.side,
-                &matched_tasks,
-                now,
-                false,
-                false,
-            )
-            .await;
-
-        // The markets of these fills are kept subscribed, so only settled fills count.
-        if !signal.provisional {
-            let _ = record_leader_signal(&ctx.pool, &signal, &enriched, &event_id, side_str).await;
+        let is_last = !waiting
+            .iter()
+            .any(|other| Arc::ptr_eq(&other.signal, &copy.signal));
+        if is_last {
+            acknowledge(ctx, &copy.signal);
         }
+    }
+}
 
-        for task in &matched_tasks {
-            // Monitor tasks run in any environment and emit decision evidence without dispatching orders.
-            if task.trade.run_mode != TaskRunMode::Monitor {
-                if ctx.is_live && task.trade.run_mode != TaskRunMode::Live {
-                    continue;
-                }
-                if !ctx.is_live && task.trade.run_mode == TaskRunMode::Live {
-                    continue;
-                }
-            }
+const fn side_name(side: OrderSide) -> &'static str {
+    match side {
+        OrderSide::Buy => "BUY",
+        OrderSide::Sell => "SELL",
+    }
+}
 
-            if let Err(error) =
-                evaluate_and_execute_for_task(&ctx, task, &signal, &enriched, &event_id, side_str)
-                    .await
-            {
-                ctx.telemetry.emit(
-                    TelemetryEventType::TradeFailure,
-                    "policy_runtime",
-                    json!({"task_id": task.task_id, "error": error.to_string()}),
-                );
-            }
-        }
-
-        // Until here a restart sends the signal again; the order intent keeps that harmless.
-        if let Err(error) = ctx.detection_state.lock().mark_delivered(&signal) {
-            tracing::warn!(%error, "copied signal could not be acknowledged");
-        }
+/// When the leader traded: the time of the block, if it is known.
+fn leader_trade_time(signal: &OrderFilledSignal) -> Option<DateTime<Utc>> {
+    let seconds = i64::try_from(signal.event_ts?).ok().filter(|ts| *ts > 0)?;
+    if seconds > 10_000_000_000 {
+        DateTime::from_timestamp_millis(seconds)
+    } else {
+        DateTime::from_timestamp(seconds, 0)
     }
 }
 
@@ -1744,8 +1860,18 @@ async fn record_leader_signal(
     Ok(())
 }
 
+/// The wallet this bot trades from.
+#[derive(Clone)]
+pub(crate) struct OrderOwner {
+    /// Deposit wallet that holds the money.
+    pub funder: Option<EvmAddress>,
+    /// Wallet whose key signs.
+    pub signer: Option<EvmAddress>,
+    pub lease: Arc<Mutex<Option<AccountOwnerLease>>>,
+}
+
 /// Reason reported when nobody is proven to own the wallet an order would trade from.
-const OWNER_UNAVAILABLE: &str = "account_owner_unavailable";
+pub(crate) const OWNER_UNAVAILABLE: &str = "account_owner_unavailable";
 
 /// Whether a live order of `follower` has a proven owner.
 ///
@@ -1771,7 +1897,7 @@ async fn evaluate_and_execute_for_task(
     enriched: &EnrichedEventFields,
     event_id: &str,
     side_str: &str,
-) -> BotResult<()> {
+) -> BotResult<CopyStep> {
     let now = Utc::now();
     let follower_user = resolve_follower_user_id(&task.follower_account, ctx.default_funder);
     if ctx.is_live
@@ -1783,7 +1909,7 @@ async fn evaluate_and_execute_for_task(
             "policy_runtime",
             json!({"task_id": task.task_id, "reason": OWNER_UNAVAILABLE}),
         );
-        return Ok(());
+        return Ok(CopyStep::Done);
     }
     let effective_cid = if !enriched.condition_id.trim().is_empty() {
         enriched.condition_id.clone()
@@ -1823,8 +1949,30 @@ async fn evaluate_and_execute_for_task(
                 "reason": "condition_id_unavailable",
             }),
         );
-        return Ok(());
+        return Ok(CopyStep::Done);
     };
+
+    let is_buy = signal.side == OrderSide::Buy;
+    // A late exit is better than none, a late entry follows a price that is gone.
+    let oldest_buy = ctx.cfg.u64_at(&["execution", "max_buy_delay_seconds"], 120);
+    let oldest_buy = i64::try_from(oldest_buy).unwrap_or(i64::MAX);
+    if is_buy && leader_trade_time(signal).is_some_and(|at| (now - at).num_seconds() > oldest_buy) {
+        tracing::warn!(task_id = %task.task_id, event_id, "leader buy is too old to copy");
+        ctx.telemetry.emit(
+            TelemetryEventType::TradeSkip,
+            "policy_runtime",
+            json!({"task_id": task.task_id, "reason": "leader_trade_too_old"}),
+        );
+        return Ok(CopyStep::Done);
+    }
+    let scope = PositionScope {
+        user_id: follower_user.clone(),
+        condition_id: resolved_cid.clone(),
+        token_id: signal.token_id.clone(),
+    };
+    if task.trade.run_mode != TaskRunMode::Monitor && ctx.intent_registry.is_busy(&scope) {
+        return Ok(CopyStep::Waiting);
+    }
 
     let signal_observed_at = signal_observation_timestamp(signal, now);
     let leader_hex = signal.leader_wallet.to_lower_hex();
@@ -1864,29 +2012,38 @@ async fn evaluate_and_execute_for_task(
         observed_at: signal_observed_at,
     };
 
-    let spend = ExtendedCopyTaskRepo::get_task_spend_totals(
-        &ctx.pool,
-        &task.task_id,
-        Some(&follower_user),
-        Some(&resolved_cid),
-        now,
-    )
-    .await
-    .unwrap_or_else(
-        |_| crate::storage::postgres::extended_repos::TaskSpendTotals {
-            task_id: task.task_id.clone(),
-            spent_total_usdc: Decimal::ZERO,
-            spent_daily_usdc: Decimal::ZERO,
-            spent_market_usdc: Decimal::ZERO,
-            has_task_market_entry: false,
-            has_global_market_entry: false,
-        },
-    );
+    // An error here keeps the copy waiting: without these numbers no limit would hold.
+    let spending =
+        PositionLedger::task_spending(&ctx.pool, &follower_user, &task.task_id, &resolved_cid, now)
+            .await?;
+    for (market, at) in [
+        ("", spending.last_entry_at),
+        (resolved_cid.as_str(), spending.last_market_entry_at),
+    ] {
+        if let Some(at) = at {
+            ctx.policy_coordinator.cooldowns.record_entry(
+                &task.follower_account,
+                &task.task_id,
+                market,
+                at,
+            );
+        }
+    }
 
-    let available_usdc = query_follower_available_usdc(&ctx.pool, &follower_user, &ctx.cfg).await;
-    let owned_shares =
+    let available_usdc = query_follower_available_usdc(&ctx.pool, &follower_user, &ctx.cfg).await?;
+    // Only what this task bought: the wallet may hold shares of the user or of another leader.
+    let owned_shares = PositionLedger::task_shares(
+        &ctx.pool,
+        &follower_user,
+        &task.task_id,
+        &resolved_cid,
+        &signal.token_id,
+    )
+    .await?
+    .min(
         query_follower_owned_shares(&ctx.pool, &follower_user, &resolved_cid, &signal.token_id)
-            .await;
+            .await?,
+    );
 
     let admission_ctx = TaskAdmissionContext {
         now,
@@ -1904,11 +2061,11 @@ async fn evaluate_and_execute_for_task(
         days_until_close: enriched.days_until_close,
         expired_unresolved: enriched.market_is_expired && !enriched.market_is_resolved,
         sports_market_type: enriched.sports_market_type.clone(),
-        spent_total_usdc: spend.spent_total_usdc,
-        spent_daily_usdc: spend.spent_daily_usdc,
-        spent_market_usdc: spend.spent_market_usdc,
-        has_task_market_entry: spend.has_task_market_entry,
-        has_global_market_entry: spend.has_global_market_entry,
+        spent_total_usdc: spending.total_usdc,
+        spent_daily_usdc: spending.daily_usdc,
+        spent_market_usdc: spending.market_usdc,
+        has_task_market_entry: spending.entered_market,
+        has_global_market_entry: spending.account_in_market,
         has_sports_type_entry: false,
         proposed_notional: Decimal::ZERO,
     };
@@ -2039,7 +2196,7 @@ async fn evaluate_and_execute_for_task(
 
     // Monitor-mode tasks record full decision evidence & telemetry without placing any orders.
     if task.trade.run_mode == TaskRunMode::Monitor {
-        return Ok(());
+        return Ok(CopyStep::Done);
     }
 
     if !decision.allowed {
@@ -2051,11 +2208,11 @@ async fn evaluate_and_execute_for_task(
                 "reason": decision.reason,
             }),
         );
-        return Ok(());
+        return Ok(CopyStep::Done);
     }
 
     let Some(envelope) = decision.envelope else {
-        return Ok(());
+        return Ok(CopyStep::Done);
     };
 
     // Last look before the order: the settlement may have failed while the signal was queued,
@@ -2069,7 +2226,7 @@ async fn evaluate_and_execute_for_task(
                 "reason": "leader_settlement_failed",
             }),
         );
-        return Ok(());
+        return Ok(CopyStep::Done);
     }
 
     let (
@@ -2120,12 +2277,26 @@ async fn evaluate_and_execute_for_task(
     let (requested_notional, requested_shares) = match exec_side {
         OrderSide::Buy => (envelope.effective_notional, None),
         OrderSide::Sell => {
-            let sell_shares = if let Some(frac) = signal.leader_sell_fraction {
-                (owned_shares * frac).min(owned_shares)
-            } else {
-                signal.size.min(owned_shares)
+            let share = match signal.leader_sell_fraction {
+                Some(fraction) => owned_shares * fraction,
+                None => signal.size,
             };
-            (None, Some(sell_shares))
+            let smallest = tick_snap
+                .as_ref()
+                .map_or(Decimal::ZERO, |t| t.min_order_size);
+            let Some(shares) = sellable_shares(share, owned_shares, smallest) else {
+                tracing::warn!(
+                    task_id = %task.task_id, token_id = %signal.token_id, %owned_shares,
+                    "leader sold, but the task holds too little for an order"
+                );
+                ctx.telemetry.emit(
+                    TelemetryEventType::TradeSkip,
+                    "policy_runtime",
+                    json!({"task_id": task.task_id, "reason": "nothing_to_sell"}),
+                );
+                return Ok(CopyStep::Done);
+            };
+            (None, Some(shares))
         }
     };
 
@@ -2211,6 +2382,7 @@ async fn evaluate_and_execute_for_task(
             reason,
             ..
         }) => {
+            tracing::warn!(task_id = %task.task_id, %reason, "the exchange refused the copy");
             ctx.telemetry.emit(
                 TelemetryEventType::TradeSkip,
                 "execution_coordinator",
@@ -2221,7 +2393,9 @@ async fn evaluate_and_execute_for_task(
                 }),
             );
         }
+        Err(err @ BotError::Storage(_)) => return Err(err),
         Err(err) => {
+            tracing::warn!(task_id = %task.task_id, error = %err, "leader trade not copied");
             ctx.telemetry.emit(
                 TelemetryEventType::TradeFailure,
                 "execution_coordinator",
@@ -2233,7 +2407,19 @@ async fn evaluate_and_execute_for_task(
         }
     }
 
-    Ok(())
+    Ok(CopyStep::Done)
+}
+
+/// Shares to sell for an exit of `share` out of `owned`, given the smallest order of the market.
+///
+/// The exchange refuses small orders. A part below the minimum is rounded up to it, and a rest
+/// that could never be sold again goes along.
+fn sellable_shares(share: Decimal, owned: Decimal, smallest: Decimal) -> Option<Decimal> {
+    if owned < smallest || owned <= Decimal::ZERO || share <= Decimal::ZERO {
+        return None;
+    }
+    let part = share.max(smallest).min(owned);
+    Some(if owned - part < smallest { owned } else { part })
 }
 
 pub(crate) fn resolve_follower_user_id(
@@ -2253,7 +2439,11 @@ async fn query_follower_available_usdc(
     pool: &PgPool,
     follower_user: &str,
     cfg: &AppConfig,
-) -> Decimal {
+) -> BotResult<Decimal> {
+    if cfg.trading_mode() == "paper" {
+        let bankroll = cfg.decimal_at(&["paper", "initial_bankroll_usdc"], Decimal::from(1_000));
+        return PositionLedger::paper_cash(pool, follower_user, bankroll).await;
+    }
     // Query latest verified cash observation reconciled with confirmed post-observation fills
     // (`fills.id > covered_fill_id`) and confirmed post-observation external cash movements!
     let row_opt = sqlx::query(
@@ -2304,23 +2494,11 @@ async fn query_follower_available_usdc(
     .bind(follower_user)
     .fetch_optional(pool)
     .await
-    .ok()
-    .flatten();
+    .map_err(|e| BotError::Storage(format!("read available cash: {e}")))?;
 
-    if let Some(r) = row_opt {
-        let cash_s: String = r.get("cash");
-        if let Ok(d) = Decimal::from_str(&cash_s) {
-            return d.max(Decimal::ZERO);
-        }
-    }
-
-    // Only paper trading has a configured balance. A live bot without a reading has nothing to spend.
-    if cfg.trading_mode() == "paper" {
-        cfg.decimal_at(&["paper", "initial_bankroll_usdc"], Decimal::from(1_000))
-            .max(Decimal::ZERO)
-    } else {
-        Decimal::ZERO
-    }
+    // Without a reading there is nothing to spend.
+    let cash = row_opt.and_then(|row| Decimal::from_str(&row.get::<String, _>("cash")).ok());
+    Ok(cash.unwrap_or_default().max(Decimal::ZERO))
 }
 
 async fn query_leader_pusd_balance(pool: &PgPool, leader_wallet_lc: &str) -> Option<Decimal> {
@@ -2350,12 +2528,12 @@ async fn query_leader_pusd_balance(pool: &PgPool, leader_wallet_lc: &str) -> Opt
     None
 }
 
-async fn query_follower_owned_shares(
+pub(crate) async fn query_follower_owned_shares(
     pool: &PgPool,
     follower_user: &str,
     condition_id: &str,
     token_id: &str,
-) -> Decimal {
+) -> BotResult<Decimal> {
     let sz_opt: Option<String> = sqlx::query_scalar(
         "SELECT size_tokens::text
          FROM positions
@@ -2369,272 +2547,11 @@ async fn query_follower_owned_shares(
     .bind(token_id)
     .fetch_optional(pool)
     .await
-    .ok()
-    .flatten();
+    .map_err(|e| BotError::Storage(format!("read position: {e}")))?;
 
-    sz_opt
+    Ok(sz_opt
         .and_then(|s| Decimal::from_str(&s).ok())
-        .unwrap_or(Decimal::ZERO)
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn run_protective_and_reservation_maintenance_once(
-    pool: &PgPool,
-    market_store: &MarketStateStore,
-    exec_coord: &ExecutionCoordinator,
-    policy_coord: &CopyTaskRuntimeCoordinator,
-    arbitrator: &FullRiskExitArbitrator,
-    held_lease: &Mutex<Option<AccountOwnerLease>>,
-    default_funder: Option<EvmAddress>,
-    default_owner: Option<EvmAddress>,
-    is_live: bool,
-    telemetry: &TelemetryHub,
-    reconcile_notify: &Notify,
-) -> BotResult<()> {
-    // 1. Safely release past-TTL unlinked active reservations.
-    let now_epoch = Utc::now().timestamp();
-    if let Ok(active_res) = ReservationsRepo::list_active(pool).await {
-        for r in active_res {
-            if r.expires_at <= now_epoch && r.order_id.is_none() && r.venue_order_id.is_none() {
-                let linked = ReservationsRepo::has_linked_order_or_dispatch(
-                    pool,
-                    &r.id,
-                    &r.order_intent_key,
-                )
-                .await
-                .unwrap_or(true);
-                if !linked {
-                    let _ =
-                        ReservationsRepo::mark_released(pool, &r.user_id, &r.id, now_epoch).await;
-                }
-            }
-        }
-    }
-
-    // 2. Evaluate open `copy_task_risk_lots` against `MarketStateStore` executable quotes,
-    //    persist peak-price highs, arbitrate full vs partial exits, and persist re-entry locks.
-    let lot_rows = sqlx::query(
-        "SELECT l.lot_id, l.task_id, l.follower_account, l.market_id, l.outcome_id,
-                l.remaining_shares::text AS rem_s,
-                l.original_shares::text AS orig_s,
-                l.entry_price::text AS entry_s,
-                l.peak_price::text AS peak_s,
-                l.triggered_levels,
-                COALESCE(l.pending_exits, '[]'::jsonb) AS pending_exits,
-                l.opened_at,
-                t.version AS task_ver,
-                t.leader_wallet,
-                t.configuration
-         FROM copy_task_risk_lots l
-         JOIN copy_tasks t ON t.task_id = l.task_id
-         WHERE l.status = 'open'
-           AND t.status <> 'deleted'
-         LIMIT 200",
-    )
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default();
-
-    let freshness = MarketFreshnessPolicy::default();
-    let mono_now = Instant::now();
-
-    for r in lot_rows {
-        let outcome_id: String = r.get("outcome_id");
-        let Ok(quote) = market_store.get_executable_quote(&outcome_id, &freshness, mono_now) else {
-            continue;
-        };
-        if quote.best_bid <= Decimal::ZERO || quote.best_bid > Decimal::ONE {
-            continue;
-        }
-        let cfg_val: Value = r.get("configuration");
-        let Some(risk_val) = cfg_val.get("risk") else {
-            continue;
-        };
-        let Ok(policy) = serde_json::from_value::<ProtectiveRiskPolicy>(risk_val.clone()) else {
-            continue;
-        };
-        if !policy.enabled {
-            continue;
-        }
-
-        let rem_shares = Decimal::from_str(&r.get::<String, _>("rem_s")).unwrap_or(Decimal::ZERO);
-        let orig_shares = Decimal::from_str(&r.get::<String, _>("orig_s")).unwrap_or(rem_shares);
-        let entry_px = Decimal::from_str(&r.get::<String, _>("entry_s")).unwrap_or(Decimal::ZERO);
-        let peak_px = Decimal::from_str(&r.get::<String, _>("peak_s")).unwrap_or(entry_px);
-        if rem_shares <= Decimal::ZERO || entry_px <= Decimal::ZERO {
-            continue;
-        }
-
-        let lot_id: String = r.get("lot_id");
-        let task_id: String = r.get("task_id");
-        let follower_account: String = r.get("follower_account");
-        let market_id: String = r.get("market_id");
-
-        // Persist durable high-water peak price for trailing-stop continuity across restarts!
-        if quote.best_bid > peak_px {
-            let _ = RiskLotsRepo::update_peak_price(pool, &lot_id, quote.best_bid).await;
-        }
-
-        // Do not submit duplicate protective exit orders while a prior protective exit
-        // order for this lot is still pending venue reconciliation.
-        let has_pending_order = r
-            .get::<Value, _>("pending_exits")
-            .as_array()
-            .is_some_and(|arr| {
-                arr.iter()
-                    .any(|v| v.get("order_id").and_then(Value::as_str).is_some())
-            });
-        if has_pending_order {
-            continue;
-        }
-
-        let triggered_levels: Vec<String> = r
-            .get::<Value, _>("triggered_levels")
-            .as_array()
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        let lot = FillRiskLot {
-            lot_id: lot_id.clone(),
-            task_id: task_id.clone(),
-            market_id: market_id.clone(),
-            outcome_id: outcome_id.clone(),
-            entry_price: entry_px,
-            original_shares: orig_shares,
-            remaining_shares: rem_shares,
-            opened_at: r.get("opened_at"),
-            peak_price: peak_px.max(quote.best_bid),
-            triggered_levels,
-            pending_exits: Vec::new(),
-            retired_exits: Vec::new(),
-        };
-
-        let Ok(exit_dec) = ProtectiveExitEngine.evaluate(&lot, &policy, quote.best_bid) else {
-            continue;
-        };
-        if !exit_dec.should_exit || exit_dec.shares_to_exit <= Decimal::ZERO {
-            continue;
-        }
-
-        // Arbitrate terminal full exits against any concurrent partial claims via `FullRiskExitArbitrator`.
-        let arbitrated_shares = if exit_dec.terminal && exit_dec.level_id.is_none() {
-            match arbitrator.arbitrate(&lot, &policy, quote.best_bid, &[]) {
-                Ok(arb) if arb.free_shares_to_exit > Decimal::ZERO => arb.free_shares_to_exit,
-                _ => exit_dec.shares_to_exit,
-            }
-        } else {
-            exit_dec.shares_to_exit
-        };
-
-        let follower_user = resolve_follower_user_id(&follower_account, default_funder);
-        let owned =
-            query_follower_owned_shares(pool, &follower_user, &market_id, &outcome_id).await;
-        let exit_shares = arbitrated_shares.min(owned);
-        if exit_shares <= Decimal::ZERO {
-            continue;
-        }
-
-        let leader_wallet_str: String = r.get("leader_wallet");
-        let leader_wallet = EvmAddress::from_str(&leader_wallet_str).unwrap_or(EvmAddress::ZERO);
-        let task_ver: i32 = r.get("task_ver");
-
-        if is_live && !has_order_owner(&follower_user, default_funder, held_lease) {
-            telemetry.emit(
-                TelemetryEventType::TradeSkip,
-                "protective_exit",
-                json!({"task_id": task_id, "reason": OWNER_UNAVAILABLE}),
-            );
-            continue;
-        }
-        let (
-            target_coord,
-            lease_opt,
-            canonical_acct,
-            grant_id,
-            grant_rev,
-            maker_address,
-            owner_address,
-            target_notify,
-        ) = {
-            let l = held_lease.lock().clone().filter(|l| l.phase == "active");
-            let cid = l.as_ref().map(|x| x.canonical_account_id);
-            let m = EvmAddress::from_str(&follower_user)
-                .ok()
-                .or(default_funder)
-                .unwrap_or(EvmAddress::ZERO);
-            let o = default_owner.unwrap_or(m);
-            (exec_coord, l, cid, None, 1, m, o, reconcile_notify)
-        };
-
-        let req = CopyOrderExecutionRequest {
-            user_id: follower_user.clone(),
-            canonical_account_id: canonical_acct,
-            grant_id,
-            grant_revision: grant_rev,
-            stop_generation: 0,
-            task_id: task_id.clone(),
-            task_revision: u64::try_from(task_ver.max(1)).unwrap_or(1),
-            leader_wallet,
-            condition_id: market_id.clone(),
-            token_id: outcome_id,
-            side: OrderSide::Sell,
-            reason: IntentReason::RiskExit,
-            purpose: SubmissionPurpose::ProtectiveExit,
-            source_event_id: format!("lot_exit:{lot_id}:{}", exit_dec.reason),
-            promotion_id: String::new(),
-            maker_address,
-            owner_address,
-            requested_notional_usdc: None,
-            requested_shares: Some(exit_shares),
-            price_limit_override: None,
-            max_slippage_bps: 300,
-            available_balance_usdc: Decimal::ZERO,
-            owned_shares: owned,
-            order_type: VenueOrderType::FAK,
-            post_only: false,
-            builder_bytes32: Bytes32::ZERO,
-            venue_fee_evidence: None,
-            builder_fee_evidence: None,
-            owner_lease: lease_opt,
-            protective_exit_link: Some(crate::execution::coordinator::ProtectiveExitLink {
-                lot_id: lot_id.clone(),
-                level_id: exit_dec.level_id.clone(),
-                reason: exit_dec.reason.clone(),
-                terminal: exit_dec.terminal,
-                requested_shares: exit_shares,
-            }),
-            live: is_live,
-            now: Utc::now(),
-        };
-
-        if let Ok(CopyOrderExecutionOutcome::SubmittedUnconfirmed { venue_order_id, .. }) =
-            target_coord.execute_copy_order(&req).await
-        {
-            // `ExecutionCoordinator` durably persisted `pending_exits` BEFORE creating the
-            // `orders` row and bound `venue_order_id` in-place; notify reconciler now.
-            let _ = policy_coord;
-
-            telemetry.emit(
-                TelemetryEventType::ProtectiveExit,
-                "protective_risk_monitor",
-                json!({
-                    "task_id": task_id,
-                    "lot_id": lot_id,
-                    "reason": exit_dec.reason,
-                    "venue_order_id": venue_order_id,
-                    "status": "pending_reconciliation",
-                }),
-            );
-            target_notify.notify_one();
-        }
-    }
-
-    Ok(())
+        .unwrap_or(Decimal::ZERO))
 }
 
 async fn collect_users_with_pending_orders(
@@ -2696,6 +2613,22 @@ fn signal_observation_timestamp(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The exchange refuses orders below 5 shares, and a rest below 5 could never be sold.
+    #[test]
+    fn an_exit_leaves_nothing_behind_that_cannot_be_sold() {
+        let sell = |share: i64, owned: i64| {
+            sellable_shares(Decimal::from(share), Decimal::from(owned), Decimal::from(5))
+                .map(|shares| shares.to_string())
+        };
+        assert_eq!(sell(10, 20).as_deref(), Some("10"));
+        assert_eq!(sell(2, 20).as_deref(), Some("5"), "rounded up to an order");
+        assert_eq!(sell(17, 20).as_deref(), Some("20"), "3 would be left");
+        assert_eq!(sell(2, 8).as_deref(), Some("8"));
+        assert_eq!(sell(30, 20).as_deref(), Some("20"));
+        assert_eq!(sell(4, 4), None, "too small to sell at all");
+        assert_eq!(sell(0, 20), None);
+    }
 
     #[test]
     fn the_entry_switch_keeps_protective_exits_and_the_app_switch_stops_everything() {

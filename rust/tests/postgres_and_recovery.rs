@@ -181,7 +181,7 @@ async fn postgres_schema_contention_dispatch_fence_ambiguous_scans_and_reconcili
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(table_count, 33, "32 tables and the migration ledger");
+    assert_eq!(table_count, 29, "28 tables and the migration ledger");
 
     let report2 = PostgresMigrationRunner::apply_all(&pool, Path::new("migrations"))
         .await

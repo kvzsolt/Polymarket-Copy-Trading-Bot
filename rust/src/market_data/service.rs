@@ -476,14 +476,16 @@ impl SubscriptionReconciler {
             }
         }
 
-        // 4. Open-market leader signals for active `copy_tasks`
+        // 4. Markets the followed traders were active in during the last day. Their next trade there
+        //    then finds a current price. Without the limit the subscription would grow for ever.
         let sig_rows = sqlx::query(
             "SELECT DISTINCT s.token_id
              FROM leader_signals s
              JOIN copy_tasks t ON t.leader_wallet = s.leader_wallet
              WHERE t.status = 'active'
                AND t.deleted_at IS NULL
-               AND s.market_status = 'open'",
+               AND s.market_status = 'open'
+               AND s.observed_at > NOW() - INTERVAL '1 day'",
         )
         .fetch_all(&*self.pool)
         .await

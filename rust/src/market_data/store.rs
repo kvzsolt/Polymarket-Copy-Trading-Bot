@@ -202,7 +202,10 @@ impl MarketStateStore {
         for item in self.states.iter() {
             let mut st = item.value().write();
             st.stream_snapshot_received = false;
-            st.stale = true;
+            // A book read over REST does not depend on the stream; its age limits it.
+            if st.book_source == MarketDataSource::Wss {
+                st.stale = true;
+            }
         }
     }
 
@@ -221,10 +224,15 @@ impl MarketStateStore {
         }
     }
 
-    /// Evict cached depth after our own follower fill so stale pre-fill liquidity is never reused.
+    /// Our own trade changed the book. The stream reports that itself; a book read over REST has
+    /// to be read again. The order rules of the market stay known either way.
     pub fn evict(&self, token_id: &str) {
-        self.states.remove(token_id);
-        self.lru_order.lock().pop(token_id);
+        if let Some(cell) = self.states.get(token_id) {
+            let mut st = cell.write();
+            if !st.stream_snapshot_received {
+                st.stale = true;
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]

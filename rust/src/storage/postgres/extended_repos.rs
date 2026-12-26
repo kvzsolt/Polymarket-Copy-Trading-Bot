@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::str::FromStr;
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -90,18 +90,7 @@ impl Default for TaskListFilter {
     }
 }
 
-/// Exact spend totals aggregated from `copy_task_fill_ledger` and active `copy_task_budget_reservations`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TaskSpendTotals {
-    pub task_id: String,
-    pub spent_total_usdc: Decimal,
-    pub spent_daily_usdc: Decimal,
-    pub spent_market_usdc: Decimal,
-    pub has_task_market_entry: bool,
-    pub has_global_market_entry: bool,
-}
-
-/// Extended repository operations over `copy_tasks`, `copy_task_fill_ledger`, and `copy_task_budget_reservations`.
+/// Listing and versioned updates of `copy_tasks`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ExtendedCopyTaskRepo;
 
@@ -380,100 +369,6 @@ impl ExtendedCopyTaskRepo {
         };
         Ok(res.rows_affected() == 1)
     }
-
-    /// Compute exact settled + active-reserved spend totals (`total`, rolling `24h`, and per-`market_id`).
-    pub async fn get_task_spend_totals(
-        pool: &PgPool,
-        task_id: &str,
-        follower_account: Option<&str>,
-        market_id: Option<&str>,
-        now: DateTime<Utc>,
-    ) -> BotResult<TaskSpendTotals> {
-        let cutoff_24h = now - Duration::hours(24);
-        let row = sqlx::query(
-            "SELECT
-                 (
-                     COALESCE((SELECT SUM(notional) FROM copy_task_fill_ledger WHERE task_id = $1), 0::numeric)
-                     + COALESCE((
-                         SELECT SUM(amount - settled_notional)
-                         FROM copy_task_budget_reservations
-                         WHERE task_id = $1
-                           AND status = 'reserved'
-                           AND (execution_state = 'retained' OR expires_at > $2)
-                     ), 0::numeric)
-                 )::text AS spent_total,
-                 (
-                     COALESCE((
-                         SELECT SUM(notional) FROM copy_task_fill_ledger
-                         WHERE task_id = $1 AND occurred_at >= $3
-                     ), 0::numeric)
-                     + COALESCE((
-                         SELECT SUM(amount - settled_notional)
-                         FROM copy_task_budget_reservations
-                         WHERE task_id = $1
-                           AND status = 'reserved'
-                           AND reserved_at >= $3
-                           AND (execution_state = 'retained' OR expires_at > $2)
-                     ), 0::numeric)
-                 )::text AS spent_daily,
-                 (
-                     CASE WHEN $4::text IS NULL THEN 0::numeric ELSE (
-                         COALESCE((
-                             SELECT SUM(notional) FROM copy_task_fill_ledger
-                             WHERE task_id = $1 AND market_id = $4
-                         ), 0::numeric)
-                         + COALESCE((
-                             SELECT SUM(amount - settled_notional)
-                             FROM copy_task_budget_reservations
-                             WHERE task_id = $1
-                               AND market_id = $4
-                               AND status = 'reserved'
-                               AND (execution_state = 'retained' OR expires_at > $2)
-                         ), 0::numeric)
-                     ) END
-                 )::text AS spent_market,
-                 CASE WHEN $4::text IS NULL THEN false ELSE (
-                     EXISTS (SELECT 1 FROM copy_task_fill_ledger WHERE task_id = $1 AND market_id = $4)
-                     OR EXISTS (
-                         SELECT 1 FROM copy_task_budget_reservations
-                         WHERE task_id = $1 AND market_id = $4
-                           AND status = 'reserved'
-                           AND (execution_state = 'retained' OR expires_at > $2)
-                     )
-                 ) END AS has_task_market_entry,
-                 CASE WHEN $4::text IS NULL OR $5::text IS NULL THEN false ELSE (
-                     EXISTS (
-                         SELECT 1 FROM copy_task_fill_ledger
-                         WHERE follower_account = $5 AND market_id = $4
-                     )
-                     OR EXISTS (
-                         SELECT 1 FROM positions
-                         WHERE user_id = $5 AND condition_id = $4 AND ABS(size_tokens::numeric) > 0.000000000001
-                     )
-                 ) END AS has_global_market_entry",
-        )
-        .bind(task_id)
-        .bind(now)
-        .bind(cutoff_24h)
-        .bind(market_id)
-        .bind(follower_account)
-        .fetch_one(pool)
-        .await
-        .map_err(|e| BotError::Storage(format!("get_task_spend_totals failed: {e}")))?;
-
-        let total_s: String = row.get("spent_total");
-        let daily_s: String = row.get("spent_daily");
-        let market_s: String = row.get("spent_market");
-
-        Ok(TaskSpendTotals {
-            task_id: task_id.to_owned(),
-            spent_total_usdc: parse_dec(&total_s),
-            spent_daily_usdc: parse_dec(&daily_s),
-            spent_market_usdc: parse_dec(&market_s),
-            has_task_market_entry: row.get("has_task_market_entry"),
-            has_global_market_entry: row.get("has_global_market_entry"),
-        })
-    }
 }
 
 /// Expose all extended `CopyTaskRepo` methods directly on `CopyTaskRepo` as well.
@@ -510,17 +405,6 @@ impl CopyTaskRepo {
         expected_version: Option<i64>,
     ) -> BotResult<bool> {
         ExtendedCopyTaskRepo::delete_task(pool, task_id, expected_version).await
-    }
-
-    pub async fn get_task_spend_totals(
-        pool: &PgPool,
-        task_id: &str,
-        follower_account: Option<&str>,
-        market_id: Option<&str>,
-        now: DateTime<Utc>,
-    ) -> BotResult<TaskSpendTotals> {
-        ExtendedCopyTaskRepo::get_task_spend_totals(pool, task_id, follower_account, market_id, now)
-            .await
     }
 }
 

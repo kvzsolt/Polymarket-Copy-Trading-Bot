@@ -180,6 +180,11 @@ const SETTINGS: &[Setting] = &[
         "paper simulates fills on real order books. live sends real orders.",
     ),
     setting(
+        "execution.max_buy_delay_seconds",
+        Int(120),
+        "A buy of a followed trader older than this is not copied. Exits are always copied.",
+    ),
+    setting(
         "execution.kill_switch",
         Bool(false),
         "Stops new orders. Stop-losses and other protective exits go on.",

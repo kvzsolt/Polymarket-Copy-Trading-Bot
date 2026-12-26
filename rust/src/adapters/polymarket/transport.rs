@@ -523,9 +523,8 @@ impl PolymarketHttpTransport {
                     "http"
                 };
 
-                // Preserve allowlisted non-secret diagnostic JSON fields on HTTP 400 responses
-                // (e.g. rotated `heartbeat_id` on expired heartbeats) without leaking raw bodies.
-                let safe_fields = if status == 400
+                // Preserve allowlisted non-secret diagnostic JSON fields without leaking raw bodies.
+                let safe_fields = if matches!(status, 400 | 401 | 403 | 422)
                     && (ce.is_empty() || ce == "identity" || ce == "gzip" || ce == "deflate")
                     && ct == "application/json"
                 {
@@ -537,6 +536,9 @@ impl PolymarketHttpTransport {
                     None
                 };
 
+                if let Some(reason) = safe_fields.as_ref().and_then(|f| f.error.as_deref()) {
+                    tracing::warn!(path, status, reason, "Polymarket refused a request");
+                }
                 return Err(PolymarketTransportFailure {
                     error: BotError::PolymarketApi {
                         code: code.to_owned(),

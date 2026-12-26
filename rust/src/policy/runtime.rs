@@ -530,6 +530,9 @@ impl CopyTaskEntryPriceService {
                 };
             };
             px
+        } else if action == "BUY" {
+            // Never the current price: a late copy would follow the market anywhere.
+            source_price
         } else {
             execution_reference_price.unwrap_or(source_price)
         };
@@ -647,6 +650,17 @@ impl CopyTaskEntryPriceService {
         } else {
             raw_bound
         };
+
+        if is_buy && execution_reference_price.is_some_and(|ask| ask > final_limit) {
+            return TaskEntryPriceDecision {
+                allowed: false,
+                order_type: "FAK".into(),
+                limit_price: None,
+                reference_price: Some(ref_price),
+                post_only: false,
+                reason: "price_above_task_limit".into(),
+            };
+        }
 
         TaskEntryPriceDecision {
             allowed: true,

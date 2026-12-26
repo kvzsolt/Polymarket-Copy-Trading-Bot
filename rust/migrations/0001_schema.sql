@@ -19,8 +19,8 @@ BEGIN
                 USING ERRCODE = '23514';
         END IF;
         IF EXISTS (
-            SELECT 1 FROM copy_task_budget_reservations
-             WHERE task_id = NEW.task_id AND status = 'reserved'
+            SELECT 1 FROM order_reservations
+             WHERE metadata_json->>'task_id' = NEW.task_id AND status = 'active'
         ) THEN
             RAISE EXCEPTION 'copy task has in-flight orders'
                 USING ERRCODE = '23514';
@@ -213,96 +213,6 @@ BEGIN
 END;
 $$;
 
--- table: copy_task_budget_reservations
-
-CREATE TABLE copy_task_budget_reservations (
-    reservation_id text NOT NULL,
-    follower_account text NOT NULL,
-    task_id text NOT NULL,
-    market_id text NOT NULL,
-    sports_market_type text DEFAULT ''::text NOT NULL,
-    amount numeric(38,18) NOT NULL,
-    reserved_at timestamp with time zone NOT NULL,
-    expires_at timestamp with time zone NOT NULL,
-    status text NOT NULL,
-    fill_id text,
-    committed_notional numeric(38,18),
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    execution_state text DEFAULT 'pre_post'::text NOT NULL,
-    settled_notional numeric(38,18) DEFAULT 0 NOT NULL,
-    outcome_label text DEFAULT ''::text NOT NULL,
-    settlement_kind text,
-    CONSTRAINT copy_task_budget_reservations_amount_check CHECK ((amount > (0)::numeric)),
-    CONSTRAINT copy_task_budget_reservations_check CHECK ((expires_at > reserved_at)),
-    CONSTRAINT copy_task_budget_reservations_check1 CHECK ((((status = 'committed'::text) AND (fill_id IS NOT NULL) AND (committed_notional > (0)::numeric)) OR ((status <> 'committed'::text) AND (fill_id IS NULL) AND (committed_notional IS NULL)))),
-    CONSTRAINT copy_task_budget_reservations_check2 CHECK (((settled_notional >= (0)::numeric) AND (settled_notional <= amount))),
-    CONSTRAINT copy_task_budget_reservations_execution_state_check CHECK ((execution_state = ANY (ARRAY['pre_post'::text, 'retained'::text]))),
-    CONSTRAINT copy_task_budget_reservations_follower_account_check CHECK ((btrim(follower_account) <> ''::text)),
-    CONSTRAINT copy_task_budget_reservations_market_id_check CHECK ((btrim(market_id) <> ''::text)),
-    CONSTRAINT copy_task_budget_reservations_outcome_label_check CHECK (((outcome_label = lower(btrim(outcome_label))) AND (length(outcome_label) <= 64) AND (outcome_label !~ '[[:cntrl:]]'::text))),
-    CONSTRAINT copy_task_budget_reservations_reservation_id_check CHECK ((btrim(reservation_id) <> ''::text)),
-    CONSTRAINT copy_task_budget_reservations_settlement_kind_check CHECK ((((status = 'committed'::text) AND (settlement_kind = ANY (ARRAY['fill'::text, 'release'::text]))) OR ((status <> 'committed'::text) AND (settlement_kind IS NULL)))),
-    CONSTRAINT copy_task_budget_reservations_status_check CHECK ((status = ANY (ARRAY['reserved'::text, 'committed'::text, 'released'::text, 'expired'::text])))
-);
-
--- table: copy_task_conditional_activations
-
-CREATE TABLE copy_task_conditional_activations (
-    activation_id text NOT NULL,
-    task_id text NOT NULL,
-    strategy_id text NOT NULL,
-    activation_index integer NOT NULL,
-    task_revision integer NOT NULL,
-    policy_hash text NOT NULL,
-    condition_true_since timestamp with time zone NOT NULL,
-    evidence_hash text NOT NULL,
-    evidence jsonb NOT NULL,
-    state text NOT NULL,
-    claimed_at timestamp with time zone NOT NULL,
-    completed_at timestamp with time zone,
-    decision_id text,
-    detail jsonb DEFAULT '{}'::jsonb NOT NULL,
-    CONSTRAINT copy_task_conditional_activations_activation_id_check CHECK ((activation_id ~ '^[0-9a-f]{64}$'::text)),
-    CONSTRAINT copy_task_conditional_activations_activation_index_check CHECK ((activation_index > 0)),
-    CONSTRAINT copy_task_conditional_activations_check CHECK (((state = 'claimed'::text) = (completed_at IS NULL))),
-    CONSTRAINT copy_task_conditional_activations_check1 CHECK (((completed_at IS NULL) OR (completed_at >= claimed_at))),
-    CONSTRAINT copy_task_conditional_activations_detail_check CHECK ((jsonb_typeof(detail) = 'object'::text)),
-    CONSTRAINT copy_task_conditional_activations_evidence_check CHECK ((jsonb_typeof(evidence) = 'object'::text)),
-    CONSTRAINT copy_task_conditional_activations_evidence_hash_check CHECK ((evidence_hash ~ '^[0-9a-f]{64}$'::text)),
-    CONSTRAINT copy_task_conditional_activations_policy_hash_check CHECK ((policy_hash ~ '^[0-9a-f]{64}$'::text)),
-    CONSTRAINT copy_task_conditional_activations_state_check CHECK ((state = ANY (ARRAY['claimed'::text, 'fired'::text, 'rejected'::text, 'failed'::text]))),
-    CONSTRAINT copy_task_conditional_activations_strategy_id_check CHECK ((btrim(strategy_id) <> ''::text)),
-    CONSTRAINT copy_task_conditional_activations_task_revision_check CHECK ((task_revision > 0))
-);
-
--- table: copy_task_conditional_triggers
-
-CREATE TABLE copy_task_conditional_triggers (
-    task_id text NOT NULL,
-    strategy_id text NOT NULL,
-    condition_true_since timestamp with time zone,
-    activation_index integer DEFAULT 0 NOT NULL,
-    last_activation_id text,
-    last_activation_true_since timestamp with time zone,
-    last_fired_at timestamp with time zone,
-    cooldown_until timestamp with time zone,
-    one_shot_consumed boolean DEFAULT false NOT NULL,
-    last_evaluated_at timestamp with time zone,
-    last_reason text DEFAULT 'never_evaluated'::text NOT NULL,
-    last_evidence_hash text,
-    version integer DEFAULT 1 NOT NULL,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT copy_task_conditional_triggers_activation_index_check CHECK ((activation_index >= 0)),
-    CONSTRAINT copy_task_conditional_triggers_check CHECK (((last_activation_id IS NULL) = (last_activation_true_since IS NULL))),
-    CONSTRAINT copy_task_conditional_triggers_check1 CHECK (((last_activation_id IS NULL) = (last_fired_at IS NULL))),
-    CONSTRAINT copy_task_conditional_triggers_last_activation_id_check CHECK (((last_activation_id IS NULL) OR (last_activation_id ~ '^[0-9a-f]{64}$'::text))),
-    CONSTRAINT copy_task_conditional_triggers_last_evidence_hash_check CHECK (((last_evidence_hash IS NULL) OR (last_evidence_hash ~ '^[0-9a-f]{64}$'::text))),
-    CONSTRAINT copy_task_conditional_triggers_last_reason_check CHECK ((last_reason ~ '^[a-z][a-z0-9_]{1,63}$'::text)),
-    CONSTRAINT copy_task_conditional_triggers_strategy_id_check CHECK ((btrim(strategy_id) <> ''::text)),
-    CONSTRAINT copy_task_conditional_triggers_version_check CHECK ((version > 0))
-);
-
 -- table: copy_task_decisions
 
 CREATE TABLE copy_task_decisions (
@@ -333,26 +243,6 @@ CREATE TABLE copy_task_decisions (
     CONSTRAINT copy_task_decisions_stage_check CHECK ((stage ~ '^[a-z][a-z0-9_]{1,63}$'::text)),
     CONSTRAINT copy_task_decisions_task_id_check CHECK ((btrim(task_id) <> ''::text)),
     CONSTRAINT copy_task_decisions_task_revision_check CHECK ((task_revision > 0))
-);
-
--- table: copy_task_fill_ledger
-
-CREATE TABLE copy_task_fill_ledger (
-    fill_id text NOT NULL,
-    reservation_id text NOT NULL,
-    follower_account text NOT NULL,
-    task_id text NOT NULL,
-    market_id text NOT NULL,
-    sports_market_type text DEFAULT ''::text NOT NULL,
-    notional numeric(38,18) NOT NULL,
-    occurred_at timestamp with time zone NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    outcome_label text DEFAULT ''::text NOT NULL,
-    CONSTRAINT copy_task_fill_ledger_fill_id_check CHECK ((btrim(fill_id) <> ''::text)),
-    CONSTRAINT copy_task_fill_ledger_follower_account_check CHECK ((btrim(follower_account) <> ''::text)),
-    CONSTRAINT copy_task_fill_ledger_market_id_check CHECK ((btrim(market_id) <> ''::text)),
-    CONSTRAINT copy_task_fill_ledger_notional_check CHECK ((notional > (0)::numeric)),
-    CONSTRAINT copy_task_fill_ledger_outcome_label_check CHECK (((outcome_label = lower(btrim(outcome_label))) AND (length(outcome_label) <= 64) AND (outcome_label !~ '[[:cntrl:]]'::text)))
 );
 
 -- table: copy_task_protective_exit_fill_ledger
@@ -951,35 +841,10 @@ ALTER TABLE ONLY trade_account_cash_movements ALTER COLUMN movement_id SET DEFAU
 
 ALTER TABLE ONLY user_activities ALTER COLUMN id SET DEFAULT nextval('user_activities_id_seq'::regclass);
 
--- constraint: copy_task_budget_reservations copy_task_budget_reservations_pkey
-
-ALTER TABLE ONLY copy_task_budget_reservations
-    ADD CONSTRAINT copy_task_budget_reservations_pkey PRIMARY KEY (reservation_id);
-
--- constraint: copy_task_conditional_activations copy_task_conditional_activations_pkey
-
-ALTER TABLE ONLY copy_task_conditional_activations
-    ADD CONSTRAINT copy_task_conditional_activations_pkey PRIMARY KEY (activation_id);
-
--- constraint: copy_task_conditional_activations copy_task_conditional_activations_task_id_activation_index_key
-
-ALTER TABLE ONLY copy_task_conditional_activations
-    ADD CONSTRAINT copy_task_conditional_activations_task_id_activation_index_key UNIQUE (task_id, activation_index);
-
--- constraint: copy_task_conditional_triggers copy_task_conditional_triggers_pkey
-
-ALTER TABLE ONLY copy_task_conditional_triggers
-    ADD CONSTRAINT copy_task_conditional_triggers_pkey PRIMARY KEY (task_id);
-
 -- constraint: copy_task_decisions copy_task_decisions_pkey
 
 ALTER TABLE ONLY copy_task_decisions
     ADD CONSTRAINT copy_task_decisions_pkey PRIMARY KEY (decision_id);
-
--- constraint: copy_task_fill_ledger copy_task_fill_ledger_pkey
-
-ALTER TABLE ONLY copy_task_fill_ledger
-    ADD CONSTRAINT copy_task_fill_ledger_pkey PRIMARY KEY (fill_id);
 
 -- constraint: copy_task_protective_exit_fill_ledger copy_task_protective_exit_fill_ledger_pkey
 
@@ -1155,14 +1020,6 @@ ALTER TABLE ONLY user_positions
 
 CREATE INDEX copy_task_protective_reservation_lot ON order_reservations USING btree (((metadata_json ->> 'protective_lot_id'::text))) WHERE ((metadata_json ->> 'protective_lot_id'::text) IS NOT NULL);
 
--- index: idx_conditional_activations_state
-
-CREATE INDEX idx_conditional_activations_state ON copy_task_conditional_activations USING btree (state, claimed_at DESC);
-
--- index: idx_conditional_activations_task_time
-
-CREATE INDEX idx_conditional_activations_task_time ON copy_task_conditional_activations USING btree (task_id, claimed_at DESC);
-
 -- index: idx_copy_task_decisions_input
 
 CREATE INDEX idx_copy_task_decisions_input ON copy_task_decisions USING btree (input_hash);
@@ -1186,26 +1043,6 @@ CREATE INDEX idx_copy_task_decisions_task_time ON copy_task_decisions USING btre
 -- index: idx_copy_task_exit_fills_lot_time
 
 CREATE INDEX idx_copy_task_exit_fills_lot_time ON copy_task_protective_exit_fill_ledger USING btree (lot_id, occurred_at, fill_id);
-
--- index: idx_copy_task_fill_ledger_account_market
-
-CREATE INDEX idx_copy_task_fill_ledger_account_market ON copy_task_fill_ledger USING btree (follower_account, market_id, occurred_at DESC);
-
--- index: idx_copy_task_fill_ledger_market_outcome
-
-CREATE INDEX idx_copy_task_fill_ledger_market_outcome ON copy_task_fill_ledger USING btree (follower_account, market_id, outcome_label, occurred_at DESC);
-
--- index: idx_copy_task_fill_ledger_reservation
-
-CREATE INDEX idx_copy_task_fill_ledger_reservation ON copy_task_fill_ledger USING btree (reservation_id, occurred_at, fill_id);
-
--- index: idx_copy_task_fill_ledger_sports_type
-
-CREATE INDEX idx_copy_task_fill_ledger_sports_type ON copy_task_fill_ledger USING btree (task_id, sports_market_type, occurred_at DESC) WHERE (sports_market_type <> ''::text);
-
--- index: idx_copy_task_fill_ledger_task_time
-
-CREATE INDEX idx_copy_task_fill_ledger_task_time ON copy_task_fill_ledger USING btree (task_id, occurred_at DESC);
 
 -- index: idx_copy_task_risk_lots_market
 
@@ -1282,22 +1119,6 @@ CREATE INDEX idx_reentry_locks_leader ON market_reentry_locks USING btree (leade
 -- index: idx_reentry_locks_market
 
 CREATE INDEX idx_reentry_locks_market ON market_reentry_locks USING btree (market_id, locked_at DESC);
-
--- index: idx_task_budget_reservations_account_market
-
-CREATE INDEX idx_task_budget_reservations_account_market ON copy_task_budget_reservations USING btree (follower_account, market_id, status, expires_at);
-
--- index: idx_task_budget_reservations_market_outcome
-
-CREATE INDEX idx_task_budget_reservations_market_outcome ON copy_task_budget_reservations USING btree (follower_account, market_id, outcome_label, status, expires_at);
-
--- index: idx_task_budget_reservations_sports_type
-
-CREATE INDEX idx_task_budget_reservations_sports_type ON copy_task_budget_reservations USING btree (task_id, sports_market_type, status, expires_at) WHERE (sports_market_type <> ''::text);
-
--- index: idx_task_budget_reservations_task_status
-
-CREATE INDEX idx_task_budget_reservations_task_status ON copy_task_budget_reservations USING btree (task_id, status, expires_at);
 
 -- index: leader_signals_fill_idx
 
@@ -1402,31 +1223,6 @@ CREATE TRIGGER trade_financial_reservations AFTER INSERT OR DELETE OR UPDATE ON 
 -- trigger: trade_owner_dispatches trade_owner_dispatch_resolution_guard_trigger
 
 CREATE TRIGGER trade_owner_dispatch_resolution_guard_trigger BEFORE DELETE OR UPDATE ON trade_owner_dispatches FOR EACH ROW EXECUTE FUNCTION trade_owner_dispatch_resolution_guard();
-
--- fk constraint: copy_task_budget_reservations copy_task_budget_reservations_task_id_fkey
-
-ALTER TABLE ONLY copy_task_budget_reservations
-    ADD CONSTRAINT copy_task_budget_reservations_task_id_fkey FOREIGN KEY (task_id) REFERENCES copy_tasks(task_id) ON DELETE RESTRICT;
-
--- fk constraint: copy_task_conditional_activations copy_task_conditional_activations_task_id_fkey
-
-ALTER TABLE ONLY copy_task_conditional_activations
-    ADD CONSTRAINT copy_task_conditional_activations_task_id_fkey FOREIGN KEY (task_id) REFERENCES copy_tasks(task_id) ON DELETE RESTRICT;
-
--- fk constraint: copy_task_conditional_triggers copy_task_conditional_triggers_task_id_fkey
-
-ALTER TABLE ONLY copy_task_conditional_triggers
-    ADD CONSTRAINT copy_task_conditional_triggers_task_id_fkey FOREIGN KEY (task_id) REFERENCES copy_tasks(task_id) ON DELETE RESTRICT;
-
--- fk constraint: copy_task_fill_ledger copy_task_fill_ledger_reservation_id_fkey
-
-ALTER TABLE ONLY copy_task_fill_ledger
-    ADD CONSTRAINT copy_task_fill_ledger_reservation_id_fkey FOREIGN KEY (reservation_id) REFERENCES copy_task_budget_reservations(reservation_id) ON DELETE RESTRICT;
-
--- fk constraint: copy_task_fill_ledger copy_task_fill_ledger_task_id_fkey
-
-ALTER TABLE ONLY copy_task_fill_ledger
-    ADD CONSTRAINT copy_task_fill_ledger_task_id_fkey FOREIGN KEY (task_id) REFERENCES copy_tasks(task_id) ON DELETE RESTRICT;
 
 -- fk constraint: copy_task_protective_exit_fill_ledger copy_task_protective_exit_fill_ledger_lot_id_fkey
 

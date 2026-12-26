@@ -3,12 +3,12 @@
 
 pub mod extended_repos;
 pub mod locks_and_repos;
+pub mod position_ledger;
 pub mod risk_repos;
 
 pub use extended_repos::{
     ExtendedCopyTaskRepo, LeaderHistoryRepo, LeaderSellSafetyScopeRepo, LeaderSellSafetyScopeRow,
     StaleLocksRepo, StaleLocksResolutionReport, StaleSubmissionLockRow, TaskListFilter,
-    TaskSpendTotals,
 };
 pub use risk_repos::{
     AccountExposureRepo, AccountExposureSnapshot, AccountLossStateRepo, DurableAccountLossState,

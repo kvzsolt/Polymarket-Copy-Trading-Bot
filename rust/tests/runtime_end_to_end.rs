@@ -14,6 +14,7 @@ use axum::http::StatusCode as AxumStatusCode;
 use axum::routing::get;
 use chrono::{Duration as ChronoDuration, Utc};
 use pmcopy_engine::adapters::polymarket::clob::{BookLevel, ClobOrderBook};
+use pmcopy_engine::adapters::polymarket::gamma::PolymarketGammaClient;
 use pmcopy_engine::cli::run_cli_from_iter;
 use pmcopy_engine::config::{AppConfig, LoadConfigOptions};
 use pmcopy_engine::detection::order_filled::{
@@ -26,13 +27,15 @@ use pmcopy_engine::domain::orders::{CanonicalOrderPayload, VenueOrderType};
 use pmcopy_engine::math::units::{Bytes32, EvmAddress, OrderSide, TokenId};
 use pmcopy_engine::policy::domain::{CopyTask, TaskDetectionMode, TaskRunMode, TaskSizingMode};
 use pmcopy_engine::risk::{AccountLossPolicy, SubmissionPurpose};
-use pmcopy_engine::runtime::BotRuntimeEngine;
+use pmcopy_engine::runtime::settlement::settle_resolved_positions;
+use pmcopy_engine::runtime::{BotRuntimeEngine, build_polymarket_transport};
 use pmcopy_engine::signing::create2::derive_deposit_wallet_addresses;
 use pmcopy_engine::signing::eip712::{LocalEoaSigner, PrecomputedExchangeDomain};
 use pmcopy_engine::signing::erc7739::recover_inner_owner;
 use pmcopy_engine::storage::postgres::locks_and_repos::{
     AccountOwnershipRepo, CopyTaskRepo, OrdersAndFillsRepo, TradingControlRepo,
 };
+use pmcopy_engine::storage::postgres::position_ledger::PositionLedger;
 use pmcopy_engine::storage::postgres::risk_repos::AccountLossStateRepo;
 use pmcopy_engine::storage::postgres::{PgPoolConfig, PostgresMigrationRunner};
 use rust_decimal::Decimal;
@@ -266,7 +269,7 @@ async fn a_paper_task_copies_a_leader_fill_until_the_full_stop() {
         confidence: DetectionConfidence::MinedAuthoritative,
         maker_side: 0,
         watched_role: WatchedRole::Taker,
-        event_ts: Some(1_765_000_100),
+        event_ts: Some(u64::try_from(Utc::now().timestamp()).expect("now")),
         observed_at: Some(Utc::now()),
         log_index: Some(1),
         condition_id: condition_id.clone(),
@@ -494,7 +497,7 @@ async fn flash_copies_a_pending_fill_once_and_standard_waits_for_the_mined_fill(
         },
         maker_side: 0,
         watched_role: WatchedRole::Maker,
-        event_ts: Some(1_765_000_100),
+        event_ts: Some(u64::try_from(Utc::now().timestamp()).expect("now")),
         observed_at: Some(Utc::now()),
         log_index: mined.then_some(162),
         condition_id: condition_id.clone(),
@@ -987,7 +990,7 @@ async fn every_cli_command_works_on_postgres_and_a_loopback_venue() {
     assert_eq!(profile_json["wallet"], leader_hex);
     assert_eq!(profile_json["lookback_days"], 30);
 
-    // 6. `pmcopy reconcile --user-id ... --command-id <uuid>`: live reconciliation against loopback CLOB `/data/order/{id}`!
+    // 6. `pmcopy reconcile --user-id ...`: live reconciliation against loopback CLOB `/data/order/{id}`!
     let canon_id = Uuid::new_v4();
     let rev = AccountOwnershipRepo::ensure_ready_account(
         &pool,
@@ -1038,17 +1041,9 @@ async fn every_cli_command_works_on_postgres_and_a_loopback_venue() {
     .await
     .expect("seed submitted_unconfirmed order");
 
-    let cmd_uuid = Uuid::new_v4().to_string();
     assert_eq!(
         run_cli_from_iter(
-            [
-                "pmcopy",
-                "reconcile",
-                "--user-id",
-                &follower_hex,
-                "--command-id",
-                &cmd_uuid,
-            ],
+            ["pmcopy", "reconcile", "--user-id", &follower_hex,],
             cli_opts.clone(),
         )
         .await,
@@ -1185,7 +1180,22 @@ async fn every_cli_command_works_on_postgres_and_a_loopback_venue() {
 ///
 /// It answers every read the live path makes and keeps the bodies of submitted orders.
 struct FakeVenue {
-    orders: std::sync::Mutex<Vec<Value>>,
+    /// Submitted orders with the price they were filled at.
+    orders: std::sync::Mutex<Vec<(Value, Decimal)>>,
+    /// Bid and ask of outcomes that are not at 0.49 / 0.50. `None` stands for an ended market.
+    prices: std::sync::Mutex<BTreeMap<String, Option<(Decimal, Decimal)>>>,
+    /// Outcomes of resolved markets with their payout.
+    payouts: std::sync::Mutex<BTreeMap<String, Decimal>>,
+    /// Orders and trades are not listed yet, as in the first moments after a match.
+    unlisted: std::sync::Mutex<bool>,
+    /// Trades fail on the chain.
+    failing: std::sync::Mutex<bool>,
+    /// Orders get no answer that says whether they arrived.
+    outage: std::sync::Mutex<bool>,
+    /// How many of the next orders find no match.
+    refusals: std::sync::Mutex<u32>,
+    /// Outcomes whose price just changed, for the open price streams.
+    changed: tokio::sync::broadcast::Sender<String>,
     /// Allowances the venue was told to read again, by asset type and token. It rejects a BUY
     /// without the one of the collateral and a SELL without the one of the position.
     refreshed: std::sync::Mutex<std::collections::BTreeSet<(String, String)>>,
@@ -1201,6 +1211,13 @@ impl FakeVenue {
     fn for_owner(owner: EvmAddress) -> Self {
         Self {
             orders: std::sync::Mutex::default(),
+            prices: std::sync::Mutex::default(),
+            payouts: std::sync::Mutex::default(),
+            unlisted: std::sync::Mutex::default(),
+            failing: std::sync::Mutex::default(),
+            outage: std::sync::Mutex::default(),
+            refusals: std::sync::Mutex::default(),
+            changed: tokio::sync::broadcast::channel(64).0,
             refreshed: std::sync::Mutex::default(),
             fee_outage: std::sync::Mutex::default(),
             owner,
@@ -1217,8 +1234,8 @@ impl FakeVenue {
             ("MARKET_WS_URL", stream.clone()),
             ("USER_WS_URL", stream),
             ("GAMMA_URL", url.clone()),
+            ("DATA_URL", format!("{url}/data-api")),
             ("CLOB_URL", url),
-            ("DATA_URL", OFFLINE.to_owned()),
             ("RPC_URL", OFFLINE.to_owned()),
         ] {
             env.insert(format!("PMCOPY__POLYMARKET__{name}"), value);
@@ -1226,7 +1243,12 @@ impl FakeVenue {
     }
 
     async fn serve(self: std::sync::Arc<Self>) -> String {
-        let app = Router::new().route("/stream", get(Self::stream)).fallback(
+        let streaming = std::sync::Arc::clone(&self);
+        let stream = move |upgrade: axum::extract::ws::WebSocketUpgrade| {
+            let venue = std::sync::Arc::clone(&streaming);
+            async move { upgrade.on_upgrade(|socket| async move { venue.stream(socket).await }) }
+        };
+        let app = Router::new().route("/stream", get(stream)).fallback(
             move |method: axum::http::Method, uri: axum::http::Uri, body: String| {
                 let venue = std::sync::Arc::clone(&self);
                 async move { venue.answer(&method, &uri, &body) }
@@ -1240,36 +1262,104 @@ impl FakeVenue {
         format!("http://{addr}")
     }
 
-    /// Price stream: every subscribed token gets a book, every ping its answer.
-    async fn stream(upgrade: axum::extract::ws::WebSocketUpgrade) -> axum::response::Response {
+    /// Price stream: every subscribed token gets a book, again when it changes, and every ping
+    /// its answer.
+    async fn stream(&self, mut socket: axum::extract::ws::WebSocket) {
         use axum::extract::ws::Message;
-        upgrade.on_upgrade(async |mut socket| {
-            while let Some(Ok(Message::Text(text))) = socket.recv().await {
-                let request: Value = serde_json::from_str(&text).unwrap_or_default();
-                let answer = match request["assets_ids"].as_array() {
-                    _ if text.as_str() == "PING" => "PONG".to_owned(),
-                    Some(tokens) if request["operation"] != "unsubscribe" => tokens
-                        .iter()
-                        .map(|token| {
-                            json!({
-                                "event_type": "book",
-                                "asset_id": token,
-                                "market": Self::condition_of(token.as_str().expect("token")),
-                                "bids": [{"price": "0.49", "size": "500"}],
-                                "asks": [{"price": "0.50", "size": "500"}],
-                                "timestamp": "1765000100000",
-                                "hash": "stream",
-                            })
-                        })
-                        .collect::<Value>()
-                        .to_string(),
+        let mut changed = self.changed.subscribe();
+        let mut subscribed = std::collections::BTreeSet::new();
+        loop {
+            let answer = tokio::select! {
+                token = changed.recv() => match token {
+                    Ok(token) if subscribed.contains(&token) => json!([self.stream_book(&token)]),
                     _ => continue,
-                };
-                if socket.send(Message::Text(answer.into())).await.is_err() {
-                    break;
+                },
+                received = socket.recv() => {
+                    let Some(Ok(Message::Text(text))) = received else { return };
+                    if text.as_str() == "PING" {
+                        if socket.send(Message::Text("PONG".into())).await.is_err() {
+                            return;
+                        }
+                        continue;
+                    }
+                    let request: Value = serde_json::from_str(&text).unwrap_or_default();
+                    let tokens: Vec<String> = request["assets_ids"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|token| token.as_str().expect("token").to_owned())
+                        .collect();
+                    if request["operation"] == "unsubscribe" {
+                        subscribed.retain(|token| !tokens.contains(token));
+                        continue;
+                    }
+                    let books = tokens.iter().map(|token| self.stream_book(token)).collect();
+                    subscribed.extend(tokens);
+                    books
                 }
+            };
+            if socket
+                .send(Message::Text(answer.to_string().into()))
+                .await
+                .is_err()
+            {
+                return;
             }
+        }
+    }
+
+    fn stream_book(&self, token: &str) -> Value {
+        let (bids, asks) = self.levels(token);
+        json!({
+            "event_type": "book",
+            "asset_id": token,
+            "market": Self::condition_of(token),
+            "bids": bids,
+            "asks": asks,
+            "timestamp": "1765000100000",
+            "hash": "stream",
         })
+    }
+
+    fn price(&self, token: &str) -> Option<(Decimal, Decimal)> {
+        let usual = Some((Decimal::new(49, 2), Decimal::new(50, 2)));
+        let prices = self.prices.lock().expect("prices");
+        prices.get(token).copied().unwrap_or(usual)
+    }
+
+    fn levels(&self, token: &str) -> (Value, Value) {
+        match self.price(token) {
+            Some((bid, ask)) => (
+                json!([{"price": bid.to_string(), "size": "500"}]),
+                json!([{"price": ask.to_string(), "size": "500"}]),
+            ),
+            None => (json!([]), json!([])),
+        }
+    }
+
+    /// Move the market; the ask is always one cent above the bid.
+    fn set_bid(&self, token: &str, cents: i64) {
+        let price = (Decimal::new(cents, 2), Decimal::new(cents + 1, 2));
+        let mut prices = self.prices.lock().expect("prices");
+        prices.insert(token.to_owned(), Some(price));
+        drop(prices);
+        let _ = self.changed.send(token.to_owned());
+    }
+
+    /// End the market: nobody quotes any more.
+    fn end_market(&self, token: &str) {
+        self.prices
+            .lock()
+            .expect("prices")
+            .insert(token.to_owned(), None);
+        let _ = self.changed.send(token.to_owned());
+    }
+
+    /// Announce the result: what one share pays.
+    fn resolve(&self, token: &str, payout: i64) {
+        self.end_market(token);
+        let mut payouts = self.payouts.lock().expect("payouts");
+        payouts.insert(token.to_owned(), Decimal::from(payout));
     }
 
     /// The market of a token, so any token can be looked up.
@@ -1296,17 +1386,50 @@ impl FakeVenue {
         let value = match (method.as_str(), uri.path()) {
             ("GET", "/geoblock") => json!({"blocked": false}),
             ("GET", "/time") => json!(Utc::now().timestamp()),
+            ("GET", "/book") if self.price(&token).is_none() => {
+                return (
+                    AxumStatusCode::NOT_FOUND,
+                    axum::Json(json!({"error": "no book"})),
+                );
+            }
             ("GET", "/book") => json!({
                 "asset_id": token,
                 "market": Self::condition_of(&token),
                 "timestamp": "1765000100",
                 "hash": "live",
-                "bids": [{"price": "0.49", "size": "500"}],
-                "asks": [{"price": "0.50", "size": "500"}],
+                "bids": self.levels(&token).0,
+                "asks": self.levels(&token).1,
                 "min_order_size": "5",
                 "tick_size": "0.01",
                 "neg_risk": false,
             }),
+            ("GET", "/last-trade-price") => json!({"price": "0.5", "side": "BUY"}),
+            // The real catalogue leaves closed markets out unless they are asked for.
+            ("GET", "/markets") if query.get("closed").is_some_and(|closed| closed == "true") => {
+                let asked: Vec<String> =
+                    url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
+                        .filter(|(name, _)| name == "condition_ids")
+                        .map(|(_, condition)| condition.into_owned())
+                        .collect();
+                let payouts = self.payouts.lock().expect("payouts");
+                payouts
+                    .iter()
+                    .filter(|(token, _)| asked.contains(&Self::condition_of(token)))
+                    .map(|(token, payout)| {
+                        json!({
+                            "id": "1",
+                            "version": "v1",
+                            "conditionId": Self::condition_of(token),
+                            "outcomes": "[\"Yes\", \"No\"]",
+                            "clobTokenIds": format!("[\"{token}\", \"1{token}\"]"),
+                            "outcomePrices": format!("[\"{payout}\", \"{}\"]", Decimal::ONE - payout),
+                            "umaResolutionStatus": "resolved",
+                            "closed": true,
+                        })
+                    })
+                    .collect()
+            }
+            ("GET", "/markets") => json!([]),
             // A flag, not a rate: 1000 only says that the market charges fees.
             ("GET", "/fee-rate") => json!({"base_fee": 1000}),
             ("GET", path)
@@ -1368,6 +1491,9 @@ impl FakeVenue {
                     "events": [{"id": "77"}],
                 }]})
             }
+            ("POST", "/order") if *self.outage.lock().expect("outage") => {
+                return (AxumStatusCode::BAD_GATEWAY, axum::Json(json!({})));
+            }
             ("POST", "/order") => {
                 let order: Value = serde_json::from_str(body).expect("order json");
                 let token = order["order"]["tokenId"].as_str().expect("token");
@@ -1396,14 +1522,18 @@ impl FakeVenue {
                     .lock()
                     .expect("outage")
                     .get_or_insert_with(|| std::time::Instant::now() + Duration::from_secs(3));
-                if !Self::reaches_the_book(&order["order"]) {
+                let mut refusals = self.refusals.lock().expect("refusals");
+                let refused = *refusals > 0;
+                *refusals = refusals.saturating_sub(1);
+                let price = self.fill_price(&order["order"]);
+                let Some(price) = price.filter(|_| !refused) else {
                     return Self::refuse(
                         "no orders found to match with FAK order. FAK orders are partially filled \
                          or killed if no match is found.",
                     );
-                }
+                };
                 let mut orders = self.orders.lock().expect("orders");
-                orders.push(order);
+                orders.push((order, price));
                 json!({
                     "success": true,
                     "orderID": format!("0x{:064x}", orders.len()),
@@ -1416,6 +1546,21 @@ impl FakeVenue {
                 "secret": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
                 "passphrase": "pp-live",
             }),
+            // The wallet holds nothing that the orders of the bot do not explain.
+            ("GET", "/data-api/v2/positions") => {
+                json!({"data": [], "pagination": {"has_more": false, "next_cursor": null}})
+            }
+            ("GET", path) if path.starts_with("/data-api/") => {
+                return (AxumStatusCode::NOT_FOUND, axum::Json(json!({})));
+            }
+            ("GET", path)
+                if path.starts_with("/data/order/") && *self.unlisted.lock().expect("unlisted") =>
+            {
+                return (AxumStatusCode::NOT_FOUND, axum::Json(json!({})));
+            }
+            ("GET", "/data/trades") if *self.unlisted.lock().expect("unlisted") => {
+                json!({"data": [], "next_cursor": "LTE="})
+            }
             ("GET", "/data/orders") => json!({"data": [], "next_cursor": "LTE="}),
             ("GET", "/data/trades") => {
                 let market = query.get("market").cloned().unwrap_or_default();
@@ -1511,34 +1656,38 @@ impl FakeVenue {
         recover_inner_owner(&payload, &signature[..132]).ok()
     }
 
-    /// Whether the limit of an order reaches the 0.49 / 0.50 book.
-    fn reaches_the_book(order: &Value) -> bool {
+    /// What an order trades at, or nothing when its limit does not reach the book.
+    fn fill_price(&self, order: &Value) -> Option<Decimal> {
         let amount =
             |name: &str| Decimal::from_str(order[name].as_str().expect("amount")).expect("decimal");
         let (maker, taker) = (amount("makerAmount"), amount("takerAmount"));
+        let (bid, ask) = self.price(order["tokenId"].as_str().expect("token"))?;
         if order["side"] == "BUY" {
-            maker / taker >= Decimal::new(50, 2)
+            (maker / taker >= ask).then_some(ask)
         } else {
-            taker / maker <= Decimal::new(49, 2)
+            (taker / maker <= bid).then_some(bid)
         }
     }
 
     /// Every submitted order, filled completely at the price of the book.
     fn fills(&self) -> Vec<Value> {
+        let failing = *self.failing.lock().expect("failing");
         let units = |value: &Value| {
             Decimal::from_str(value.as_str().expect("amount")).expect("decimal")
                 / Decimal::from(1_000_000)
         };
-        self.submitted()
+        self.orders
+            .lock()
+            .expect("orders")
             .iter()
             .enumerate()
-            .map(|(index, submitted)| {
+            .map(|(index, (submitted, price))| {
                 let order = &submitted["order"];
                 let token = order["tokenId"].as_str().expect("token");
-                let (size, price) = if order["side"] == "BUY" {
-                    (units(&order["makerAmount"]) / Decimal::new(50, 2), "0.50")
+                let size = if order["side"] == "BUY" {
+                    (units(&order["makerAmount"]) / price).round_dp(6)
                 } else {
-                    (units(&order["makerAmount"]), "0.49")
+                    units(&order["makerAmount"])
                 };
                 json!({
                     "id": format!("trade-{index}"),
@@ -1549,9 +1698,9 @@ impl FakeVenue {
                     // A fill without a stated role must not pass as one that costs nothing.
                     "trader_side": (index != 1).then_some("TAKER"),
                     "size": size.normalize().to_string(),
-                    "price": price,
+                    "price": price.to_string(),
                     "fee_rate_bps": "",
-                    "status": "CONFIRMED",
+                    "status": if failing { "FAILED" } else { "CONFIRMED" },
                     "match_time": "1765000200",
                     "transaction_hash": format!("0x{:064x}", index + 1),
                 })
@@ -1560,7 +1709,8 @@ impl FakeVenue {
     }
 
     fn submitted(&self) -> Vec<Value> {
-        self.orders.lock().expect("orders").clone()
+        let orders = self.orders.lock().expect("orders");
+        orders.iter().map(|(order, _)| order.clone()).collect()
     }
 }
 
@@ -1816,6 +1966,382 @@ async fn a_trader_file_places_live_orders_signed_with_the_users_own_key() {
     held(V2_TOKEN, "10.00").await;
     copies(Sell, V2_TOKEN, "b4", 5, "and its exit").await;
     engine.shutdown().await.expect("shutdown");
+}
+
+/// A running bot with one trader file, its database and the exchange it trades on.
+struct Bot {
+    pool: PgPool,
+    venue: std::sync::Arc<FakeVenue>,
+    engine: pmcopy_engine::runtime::BotRuntimeHandle,
+    config: AppConfig,
+    gamma: PolymarketGammaClient,
+    wallet: String,
+    _data: TempDir,
+    _pg: EphemeralPostgres,
+}
+
+impl Bot {
+    /// Start in `mode` with the shipped example trader, changed by `edit`.
+    async fn start(mode: &str, edit: impl Fn(String) -> String) -> Self {
+        let pg = EphemeralPostgres::start();
+        let pool = pg.connect_pool().await;
+        let key = "0x4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318";
+        let owner = LocalEoaSigner::from_hex_private_key(key)
+            .expect("local eoa")
+            .address();
+        let (deposit, _) = derive_deposit_wallet_addresses(owner).expect("deposit wallet");
+        let venue = std::sync::Arc::new(FakeVenue::for_owner(owner));
+        let data = TempDir::new().expect("data dir");
+        let config_dir = data.path().join("config");
+        let example = std::fs::read_to_string("config/traders/trader.yml.example")
+            .expect("shipped example")
+            .replace(&format!("0x{}", "00".repeat(20)), LIVE_LEADER);
+        config_with_trader(&config_dir, &edit(example));
+        let mut env = BTreeMap::from(
+            [
+                ("DATABASE__DSN", pg.dsn()),
+                ("APP__DATA_DIR", data.path().display().to_string()),
+                ("APP__ENABLE_METRICS_SERVER", "false".into()),
+                ("EXECUTION__TRADING_MODE", mode.into()),
+                ("WALLET__PRIVATE_KEY", key.into()),
+                ("WALLET__FUNDER_ADDRESS", deposit.to_lower_hex()),
+            ]
+            .map(|(name, value)| (format!("PMCOPY__{name}"), value)),
+        );
+        venue.point_config_at(&mut env).await;
+        let options = LoadConfigOptions {
+            deployment_root: Some(Path::new(".").to_path_buf()),
+            config_dir: Some(config_dir),
+            secrets_path: Some(data.path().join("none.env")),
+            env_vars: Some(env),
+            ..LoadConfigOptions::default()
+        };
+        for command in [
+            &["pmcopy", "tasks", "sync"][..],
+            &[
+                "pmcopy",
+                "trading",
+                "resume",
+                "--confirm",
+                "LIVE",
+                "--reason",
+                "test",
+            ],
+        ] {
+            assert_eq!(run_cli_from_iter(command, options.clone()).await, 0);
+        }
+        let config = AppConfig::load(options).expect("load AppConfig");
+        let transport = build_polymarket_transport(&config).expect("transport");
+        let engine = Self::run(&config, &pool).await;
+        let bot = Self {
+            pool,
+            venue,
+            engine,
+            config,
+            gamma: PolymarketGammaClient::new(transport),
+            wallet: deposit.to_lower_hex(),
+            _data: data,
+            _pg: pg,
+        };
+        if mode == "live" {
+            // The balance is read by a worker; without it no buy may leave.
+            let read = "SELECT COUNT(*)::text FROM trade_account_cash_observations";
+            bot.wait_for(read, "1", "cash is read").await;
+        }
+        bot
+    }
+
+    async fn run(config: &AppConfig, pool: &PgPool) -> pmcopy_engine::runtime::BotRuntimeHandle {
+        BotRuntimeEngine::build(config.clone(), pool.clone())
+            .await
+            .expect("build engine")
+            .start()
+            .await
+            .expect("start engine")
+    }
+
+    async fn leader(&self, side: OrderSide, token: &str, tx: &str) {
+        self.send(live_trade(token, tx, side)).await;
+    }
+
+    async fn send(&self, trade: OnchainTradeSignal) {
+        self.engine.signal_tx.send(trade).await.expect("send");
+    }
+
+    async fn value(&self, query: &'static str) -> String {
+        sqlx::query_scalar(query)
+            .fetch_one(&self.pool)
+            .await
+            .expect(query)
+    }
+
+    async fn wait_for(&self, query: &'static str, expected: &str, context: &str) {
+        let mut value = String::new();
+        for _ in 0..120 {
+            value = self.value(query).await;
+            if value == expected {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let events = self.engine.telemetry.snapshot(20);
+        panic!("{context}: {value} instead of {expected}\n{events:#}");
+    }
+
+    /// Wait until the engine gave `reason` for not trading.
+    async fn wait_for_reason(&self, reason: &str) {
+        for _ in 0..80 {
+            if self
+                .engine
+                .telemetry
+                .snapshot(100)
+                .to_string()
+                .contains(reason)
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!(
+            "{reason} is missing\n{:#}",
+            self.engine.telemetry.snapshot(20)
+        );
+    }
+
+    async fn settle(&self, credited: bool) -> usize {
+        settle_resolved_positions(
+            &self.pool,
+            &self.gamma,
+            &self.engine.telemetry,
+            &self.wallet,
+            credited,
+        )
+        .await
+        .expect("settle")
+    }
+}
+
+const SHARES: &str = "SELECT COALESCE(SUM(size_tokens::numeric), 0)::numeric(20, 2)::text
+                      FROM positions WHERE lifecycle <> 'settled'";
+const OPEN_LOTS: &str =
+    "SELECT COALESCE(SUM(remaining_shares), 0)::numeric(20, 2)::text FROM copy_task_risk_lots";
+const FILLS: &str = "SELECT COUNT(*)::text FROM fills WHERE side <> 'SETTLEMENT'";
+/// A price read over REST counts as current for 1.5 seconds.
+const A_PRICE_EXPIRES: Duration = Duration::from_millis(1_700);
+const MARKET: &str = "98765432109876540001";
+const OTHER_MARKET: &str = "98765432109876540002";
+
+/// The shipped stop-loss of 40 percent: a copy bought at 0.50 is sold once somebody pays no more
+/// than 0.30, the leader's next buy in that market is refused, and the loss counts today.
+#[tokio::test]
+async fn a_stop_loss_sells_the_copy_and_keeps_the_bot_out_of_the_market() {
+    for mode in ["live", "paper"] {
+        let bot = Bot::start(mode, |trader| trader).await;
+        bot.leader(OrderSide::Buy, MARKET, "a1").await;
+        bot.wait_for(SHARES, "10.00", "copied").await;
+
+        bot.venue.set_bid(MARKET, 31);
+        tokio::time::sleep(Duration::from_millis(2_500)).await;
+        assert_eq!(
+            bot.value(SHARES).await,
+            "10.00",
+            "{mode}: 38 % is not yet 40"
+        );
+        bot.venue.set_bid(MARKET, 30);
+        bot.wait_for(SHARES, "0.00", "stopped out").await;
+        bot.wait_for(OPEN_LOTS, "0.00", "lot closed").await;
+        let loss = "SELECT (realized_net < -1.9)::text FROM trade_account_loss_days";
+        assert_eq!(bot.value(loss).await, "true", "{mode}: 10 x 0.20 and fees");
+
+        bot.venue.set_bid(MARKET, 49);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        bot.leader(OrderSide::Buy, MARKET, "a2").await;
+        bot.wait_for_reason("market_reentry_locked").await;
+        assert_eq!(bot.value(FILLS).await, "2", "{mode}: one buy, one exit");
+        bot.engine.shutdown().await.expect("shutdown");
+    }
+}
+
+/// The exchange refuses the first attempts to leave, as with a book that is empty for a moment.
+#[tokio::test]
+async fn a_failed_protective_exit_is_tried_again() {
+    let bot = Bot::start("live", |trader| trader).await;
+    bot.leader(OrderSide::Buy, MARKET, "a1").await;
+    bot.wait_for(SHARES, "10.00", "copied").await;
+    *bot.venue.refusals.lock().expect("refusals") = 2;
+    bot.venue.set_bid(MARKET, 20);
+    bot.wait_for(SHARES, "0.00", "third attempt").await;
+    assert_eq!(*bot.venue.refusals.lock().expect("refusals"), 0);
+    bot.engine.shutdown().await.expect("shutdown");
+}
+
+/// A market ends without a result for a while, then the copy lost everything. Neither may stop
+/// the bot, and the loss has to be counted. A winner is worth its payout until it is redeemed.
+#[tokio::test]
+async fn an_ended_market_neither_blocks_the_bot_nor_hides_its_loss() {
+    for (mode, payout) in [("live", 0), ("live", 1), ("paper", 1)] {
+        let bot = Bot::start(mode, |trader| trader).await;
+        bot.leader(OrderSide::Buy, MARKET, "a1").await;
+        bot.wait_for(SHARES, "10.00", "copied").await;
+
+        bot.venue.end_market(MARKET);
+        bot.leader(OrderSide::Buy, OTHER_MARKET, "a2").await;
+        bot.wait_for(SHARES, "20.00", "no price for the first one")
+            .await;
+
+        bot.venue.resolve(MARKET, payout);
+        assert_eq!(bot.settle(mode == "paper").await, 1);
+        assert_eq!(bot.settle(mode == "paper").await, 0, "only once");
+        assert_eq!(
+            bot.value(SHARES).await,
+            "10.00",
+            "the other one is still open"
+        );
+        assert_eq!(bot.value(OPEN_LOTS).await, "10.00");
+        // Five dollars less or more, and 0.25 of fees for both buys.
+        let day = bot
+            .value("SELECT realized_net::numeric(20, 2)::text FROM trade_account_loss_days")
+            .await;
+        assert_eq!(day, if payout == 0 { "-5.25" } else { "4.75" }, "{mode}");
+        if mode == "paper" {
+            let bankroll = Decimal::from(1_000);
+            let cash = PositionLedger::paper_cash(&bot.pool, &bot.wallet, bankroll).await;
+            // Two copies of 5 dollars, 10 paid out, 0.25 of fees.
+            assert_eq!(cash.expect("cash"), Decimal::new(99_975, 2));
+        }
+        bot.engine.shutdown().await.expect("shutdown");
+    }
+}
+
+/// The exchange lists a filled order only after a moment. Booking it as cancelled meanwhile would
+/// leave shares in the wallet that no stop-loss watches.
+#[tokio::test]
+async fn an_order_that_is_not_listed_yet_is_not_taken_for_cancelled() {
+    let bot = Bot::start("live", |trader| trader).await;
+    *bot.venue.unlisted.lock().expect("unlisted") = true;
+    bot.leader(OrderSide::Buy, MARKET, "a1").await;
+    let open = "SELECT COUNT(*)::text FROM orders WHERE status = 'submitted_unconfirmed'";
+    bot.wait_for(open, "1", "sent").await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(bot.value(open).await, "1", "still open");
+    *bot.venue.unlisted.lock().expect("unlisted") = false;
+    bot.wait_for(OPEN_LOTS, "10.00", "watched by the stop-loss")
+        .await;
+    bot.engine.shutdown().await.expect("shutdown");
+}
+
+/// A matched trade can fail on the chain. Then nothing was bought, and the market stays usable.
+#[tokio::test]
+async fn a_trade_that_fails_on_the_chain_blocks_nothing() {
+    let bot = Bot::start("live", |trader| trader).await;
+    *bot.venue.failing.lock().expect("failing") = true;
+    bot.leader(OrderSide::Buy, MARKET, "a1").await;
+    let ended = "SELECT COUNT(*)::text FROM orders WHERE status = 'cancelled'";
+    bot.wait_for(ended, "1", "final").await;
+    let reserved = "SELECT COUNT(*)::text FROM order_reservations WHERE status = 'active'";
+    assert_eq!(bot.value(reserved).await, "0");
+    *bot.venue.failing.lock().expect("failing") = false;
+    bot.leader(OrderSide::Buy, MARKET, "a2").await;
+    let lots = "SELECT COUNT(*)::text FROM copy_task_risk_lots";
+    bot.wait_for(lots, "1", "the next copy works").await;
+    bot.engine.shutdown().await.expect("shutdown");
+}
+
+/// The bot dies while an order is on its way and starts again within the minute. The old lease is
+/// still there and nobody knows whether the order arrived. It has to find out and go on trading.
+#[tokio::test]
+async fn a_bot_that_crashed_during_an_order_starts_again() {
+    let mut bot = Bot::start("live", |trader| trader).await;
+    *bot.venue.outage.lock().expect("outage") = true;
+    bot.leader(OrderSide::Buy, MARKET, "a1").await;
+    let unknown =
+        "SELECT COUNT(*)::text FROM trade_owner_dispatches WHERE resolution = 'unresolved'";
+    bot.wait_for(unknown, "1", "nobody knows").await;
+    bot.engine.shutdown().await.expect("shutdown");
+    *bot.venue.outage.lock().expect("outage") = false;
+    // Two minutes later, with the lease of a process that never gave it back.
+    for change in [
+        "UPDATE order_reservations SET created_at = created_at - 200",
+        "UPDATE trade_account_owners SET phase = 'active', owner_id = gen_random_uuid(),
+                expires_at = clock_timestamp() + interval '3 seconds'",
+    ] {
+        sqlx::query(change).execute(&bot.pool).await.expect(change);
+    }
+
+    bot.engine = Bot::run(&bot.config, &bot.pool).await;
+    assert_eq!(bot.value(unknown).await, "0", "the order never arrived");
+    bot.leader(OrderSide::Buy, MARKET, "a2").await;
+    bot.wait_for(SHARES, "10.00", "trading again").await;
+    assert_eq!(bot.venue.submitted().len(), 1);
+    bot.engine.shutdown().await.expect("shutdown");
+}
+
+/// `max_per_market: 10` of the shipped file allows two copies of 5 dollars.
+#[tokio::test]
+async fn the_spending_limits_of_a_trader_hold() {
+    let bot = Bot::start("live", |trader| {
+        trader.replace("max_daily: 50", "max_daily: 18")
+    })
+    .await;
+    for (tx, shares) in [("a1", "10.00"), ("a2", "20.00")] {
+        bot.leader(OrderSide::Buy, MARKET, tx).await;
+        bot.wait_for(SHARES, shares, "within the limit").await;
+    }
+    bot.leader(OrderSide::Buy, MARKET, "a3").await;
+    bot.wait_for_reason("exceeds_task_max_per_market_spend")
+        .await;
+    bot.leader(OrderSide::Buy, OTHER_MARKET, "a4").await;
+    bot.wait_for(SHARES, "30.00", "another market").await;
+    bot.leader(OrderSide::Buy, OTHER_MARKET, "a5").await;
+    bot.wait_for_reason("exceeds_task_max_daily_spend").await;
+    assert_eq!(bot.value(FILLS).await, "3");
+    bot.engine.shutdown().await.expect("shutdown");
+}
+
+/// A leader buys twice and leaves in two halves within one second. Nothing of it may get lost
+/// because an earlier order has no result yet.
+#[tokio::test]
+async fn trades_in_quick_succession_are_all_copied() {
+    let bot = Bot::start("live", |trader| trader).await;
+    bot.leader(OrderSide::Buy, MARKET, "a1").await;
+    bot.leader(OrderSide::Buy, MARKET, "a2").await;
+    bot.wait_for(SHARES, "20.00", "both buys").await;
+    let mut half = live_trade(MARKET, "b1", OrderSide::Sell);
+    half.leader_sell_fraction = Some(Decimal::new(5, 1));
+    bot.send(half).await;
+    bot.leader(OrderSide::Sell, MARKET, "b2").await;
+    bot.wait_for(SHARES, "0.00", "both sells").await;
+    assert_eq!(bot.value(FILLS).await, "4");
+    bot.engine.shutdown().await.expect("shutdown");
+}
+
+/// Shares the user bought by hand are not the bot's to sell, and neither an old trade nor one
+/// whose price ran away is copied.
+#[tokio::test]
+async fn only_own_copies_are_sold_and_only_fresh_fair_trades_are_copied() {
+    let bot = Bot::start("live", |trader| trader).await;
+    let mut old = live_trade(OTHER_MARKET, "a0", OrderSide::Buy);
+    old.event_ts = old.event_ts.map(|at| at - 3_600);
+    bot.send(old).await;
+    bot.wait_for_reason("leader_trade_too_old").await;
+    bot.venue.set_bid(MARKET, 60);
+    tokio::time::sleep(A_PRICE_EXPIRES).await;
+    bot.leader(OrderSide::Buy, MARKET, "a1").await;
+    bot.wait_for_reason("price_above_task_limit").await;
+    assert_eq!(bot.value(FILLS).await, "0");
+
+    bot.venue.set_bid(MARKET, 49);
+    tokio::time::sleep(A_PRICE_EXPIRES).await;
+    bot.leader(OrderSide::Buy, MARKET, "a2").await;
+    bot.wait_for(SHARES, "10.00", "copied").await;
+    sqlx::query("UPDATE positions SET size_tokens = '110'")
+        .execute(&bot.pool)
+        .await
+        .expect("a purchase by hand");
+    bot.leader(OrderSide::Sell, MARKET, "b1").await;
+    bot.wait_for(SHARES, "100.00", "the copy is sold, the rest stays")
+        .await;
+    bot.engine.shutdown().await.expect("shutdown");
 }
 
 /// Orders written before the fixed-length key carry the full identity as their key. A replay of

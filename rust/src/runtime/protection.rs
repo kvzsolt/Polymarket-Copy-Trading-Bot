@@ -1,0 +1,354 @@
+//! Stop-loss, take-profit and trailing stop of every copied position.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use chrono::{DateTime, Utc};
+use rust_decimal::Decimal;
+use serde_json::{Value, json};
+use sqlx::Row;
+use sqlx::postgres::{PgPool, PgRow};
+use tokio::sync::Notify;
+
+use crate::domain::orders::{IntentReason, VenueOrderType};
+use crate::error::{BotError, BotResult};
+use crate::execution::coordinator::{
+    CopyOrderExecutionOutcome, CopyOrderExecutionRequest, ExecutionCoordinator, ProtectiveExitLink,
+};
+use crate::market_data::service::MarketDataService;
+use crate::market_data::store::{MarketDataSource, MarketFreshnessPolicy, MarketStateStore};
+use crate::math::units::{Bytes32, EvmAddress, OrderSide};
+use crate::policy::domain::CopyTask;
+use crate::policy::protective::{FillRiskLot, ProtectiveExitDecision, ProtectiveExitEngine};
+use crate::risk::SubmissionPurpose;
+use crate::runtime::{
+    OWNER_UNAVAILABLE, OrderOwner, has_order_owner, query_follower_owned_shares,
+    resolve_follower_user_id,
+};
+use crate::storage::postgres::locks_and_repos::{CopyTaskRepo, ReservationsRepo};
+use crate::storage::postgres::risk_repos::RiskLotsRepo;
+use crate::telemetry::{TelemetryEventType, TelemetryHub};
+
+/// Pause after the first failed exit of a lot. It doubles with every further one.
+const FIRST_RETRY: Duration = Duration::from_secs(2);
+const LONGEST_RETRY: Duration = Duration::from_secs(60);
+
+/// When a lot whose exit failed may be tried again.
+pub(crate) struct FailedExit {
+    attempts: u32,
+    next: Instant,
+}
+
+/// Watches the open lots and sells those that reach a limit of their task.
+pub(crate) struct ExitMonitor {
+    pub pool: Arc<PgPool>,
+    pub market_store: Arc<MarketStateStore>,
+    pub market_service: Arc<MarketDataService>,
+    pub execution: Arc<ExecutionCoordinator>,
+    pub owner: OrderOwner,
+    pub is_live: bool,
+    pub telemetry: Arc<TelemetryHub>,
+    pub reconcile_notify: Arc<Notify>,
+    pub failures: HashMap<String, FailedExit>,
+}
+
+impl ExitMonitor {
+    /// Look at every open lot once.
+    pub(crate) async fn check_once(&mut self) -> BotResult<()> {
+        let rows = sqlx::query(
+            "SELECT lot_id, task_id, follower_account, market_id, outcome_id,
+                    ROUND(remaining_shares, 12)::text AS remaining_shares,
+                    ROUND(original_shares, 12)::text AS original_shares,
+                    ROUND(entry_price, 12)::text AS entry_price,
+                    ROUND(peak_price, 12)::text AS peak_price,
+                    triggered_levels, opened_at,
+                    jsonb_array_length(pending_exits) > 0 AS has_pending_exit
+             FROM copy_task_risk_lots
+             WHERE status = 'open'
+             ORDER BY opened_at, lot_id",
+        )
+        .fetch_all(&*self.pool)
+        .await
+        .map_err(|e| BotError::Storage(format!("read open lots: {e}")))?;
+
+        let mut tasks: HashMap<String, Option<CopyTask>> = HashMap::new();
+        let mut open = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let lot = lot_of(row)?;
+            open.push(lot.lot_id.clone());
+            if !tasks.contains_key(&lot.task_id) {
+                let task = CopyTaskRepo::get_task(&self.pool, &lot.task_id).await?;
+                tasks.insert(lot.task_id.clone(), task);
+            }
+            // The limits of the task as it is now, so a changed trader file also protects
+            // positions that are already open.
+            let Some(Some(task)) = tasks.get(&lot.task_id) else {
+                continue;
+            };
+            if !task.protective_risk.requires_monitoring() {
+                continue;
+            }
+            // One order at a time: the result of the last one decides what is left to sell.
+            if row.get::<bool, _>("has_pending_exit") {
+                continue;
+            }
+            let follower: String = row.get("follower_account");
+            self.check_lot(lot, task, &follower).await;
+        }
+        self.failures.retain(|lot_id, _| open.contains(lot_id));
+        Ok(())
+    }
+
+    async fn check_lot(&mut self, mut lot: FillRiskLot, task: &CopyTask, follower: &str) {
+        let Some(bid) = self.best_bid(&lot.outcome_id, &lot.market_id).await else {
+            return;
+        };
+        if bid > lot.peak_price {
+            // Kept in the database, so a trailing stop survives a restart.
+            if let Err(error) = RiskLotsRepo::update_peak_price(&self.pool, &lot.lot_id, bid).await
+            {
+                tracing::warn!(lot_id = %lot.lot_id, %error, "highest price not stored");
+            }
+            lot.peak_price = bid;
+        }
+        let decision = match ProtectiveExitEngine.evaluate(&lot, &task.protective_risk, bid) {
+            Ok(decision) if decision.should_exit => decision,
+            Ok(_) => return,
+            Err(error) => {
+                tracing::error!(lot_id = %lot.lot_id, %error, "exit limits not evaluated");
+                return;
+            }
+        };
+        let now = Instant::now();
+        if self
+            .failures
+            .get(&lot.lot_id)
+            .is_some_and(|failed| now < failed.next)
+        {
+            return;
+        }
+        match self.sell(&lot, task, follower, &decision).await {
+            Ok(venue_order_id) => {
+                self.failures.remove(&lot.lot_id);
+                tracing::info!(
+                    task_id = %task.task_id, lot_id = %lot.lot_id, reason = %decision.reason,
+                    %bid, "protective exit submitted"
+                );
+                self.telemetry.emit(
+                    TelemetryEventType::ProtectiveExit,
+                    "protective_risk_monitor",
+                    json!({
+                        "task_id": task.task_id,
+                        "lot_id": lot.lot_id,
+                        "reason": decision.reason,
+                        "venue_order_id": venue_order_id,
+                        "status": "pending_reconciliation",
+                    }),
+                );
+                self.reconcile_notify.notify_one();
+            }
+            Err(error) => self.report_failure(&lot, &decision, &error.to_string()),
+        }
+    }
+
+    fn report_failure(
+        &mut self,
+        lot: &FillRiskLot,
+        decision: &ProtectiveExitDecision,
+        error: &str,
+    ) {
+        let failed = self
+            .failures
+            .entry(lot.lot_id.clone())
+            .or_insert(FailedExit {
+                attempts: 0,
+                next: Instant::now(),
+            });
+        let pause = FIRST_RETRY
+            .saturating_mul(2_u32.saturating_pow(failed.attempts))
+            .min(LONGEST_RETRY);
+        failed.attempts = failed.attempts.saturating_add(1);
+        failed.next = Instant::now() + pause;
+        tracing::error!(
+            task_id = %lot.task_id, lot_id = %lot.lot_id, reason = %decision.reason,
+            attempts = failed.attempts, error, "protective exit failed, trying again"
+        );
+        self.telemetry.emit(
+            TelemetryEventType::TradeFailure,
+            "protective_exit",
+            json!({
+                "task_id": lot.task_id,
+                "lot_id": lot.lot_id,
+                "reason": decision.reason,
+                "attempts": failed.attempts,
+                "error": error,
+            }),
+        );
+    }
+
+    /// Highest price somebody pays now. A position must stay protected when the stream is down,
+    /// so without a current book the exchange is asked.
+    async fn best_bid(&self, token_id: &str, condition_id: &str) -> Option<Decimal> {
+        let stored = || {
+            self.market_store
+                .get_executable_bid_depth(
+                    token_id,
+                    &MarketFreshnessPolicy::default(),
+                    Instant::now(),
+                )
+                .ok()?
+                .first()
+                .map(|level| level.price)
+        };
+        if let Some(bid) = stored()
+            && self.market_store.get_tick(token_id).is_some()
+        {
+            return Some(bid);
+        }
+        // An error is normal for a market that ended; settlement closes that position.
+        let _ = self
+            .market_service
+            .hydrate_token_from_rest(token_id, Some(condition_id), MarketDataSource::RestDegraded)
+            .await;
+        stored()
+    }
+
+    /// Submit the exit of one lot and return the order id.
+    async fn sell(
+        &self,
+        lot: &FillRiskLot,
+        task: &CopyTask,
+        follower: &str,
+        decision: &ProtectiveExitDecision,
+    ) -> BotResult<String> {
+        let user_id = resolve_follower_user_id(follower, self.owner.funder);
+        if self.is_live && !has_order_owner(&user_id, self.owner.funder, &self.owner.lease) {
+            return Err(BotError::Risk(OWNER_UNAVAILABLE.into()));
+        }
+        let owned =
+            query_follower_owned_shares(&self.pool, &user_id, &lot.market_id, &lot.outcome_id)
+                .await?;
+        let shares = decision.shares_to_exit.min(owned);
+        if shares <= Decimal::ZERO {
+            return Err(BotError::Risk(
+                "the wallet holds no shares of this lot".into(),
+            ));
+        }
+        let lease = self
+            .owner
+            .lease
+            .lock()
+            .clone()
+            .filter(|lease| lease.phase == "active");
+        let maker = user_id
+            .parse::<EvmAddress>()
+            .ok()
+            .or(self.owner.funder)
+            .unwrap_or(EvmAddress::ZERO);
+        let now = Utc::now();
+        let request = CopyOrderExecutionRequest {
+            user_id,
+            canonical_account_id: lease.as_ref().map(|lease| lease.canonical_account_id),
+            grant_id: None,
+            grant_revision: 1,
+            stop_generation: 0,
+            task_id: task.task_id.clone(),
+            task_revision: u64::try_from(task.version.max(1)).unwrap_or(1),
+            leader_wallet: task.leader_wallet.parse().unwrap_or(EvmAddress::ZERO),
+            condition_id: lot.market_id.clone(),
+            token_id: lot.outcome_id.clone(),
+            side: OrderSide::Sell,
+            reason: IntentReason::RiskExit,
+            purpose: SubmissionPurpose::ProtectiveExit,
+            // Every attempt is an order of its own. `pending_exits` keeps two from overlapping.
+            source_event_id: format!(
+                "lot_exit:{}:{}:{}",
+                lot.lot_id,
+                decision.reason,
+                now.timestamp_millis()
+            ),
+            promotion_id: String::new(),
+            maker_address: maker,
+            owner_address: self.owner.signer.unwrap_or(maker),
+            requested_notional_usdc: None,
+            requested_shares: Some(shares),
+            price_limit_override: None,
+            max_slippage_bps: 300,
+            available_balance_usdc: Decimal::ZERO,
+            owned_shares: owned,
+            order_type: VenueOrderType::FAK,
+            post_only: false,
+            builder_bytes32: Bytes32::ZERO,
+            venue_fee_evidence: None,
+            builder_fee_evidence: None,
+            owner_lease: lease,
+            protective_exit_link: Some(ProtectiveExitLink {
+                lot_id: lot.lot_id.clone(),
+                level_id: decision.level_id.clone(),
+                reason: decision.reason.clone(),
+                terminal: decision.terminal,
+                requested_shares: shares,
+            }),
+            live: self.is_live,
+            now,
+        };
+        match self.execution.execute_copy_order(&request).await? {
+            CopyOrderExecutionOutcome::SubmittedUnconfirmed { venue_order_id, .. } => {
+                Ok(venue_order_id)
+            }
+            // The reconciler finds out what happened; until then the lot has a pending exit.
+            CopyOrderExecutionOutcome::AmbiguousPendingRecovery { error_detail, .. } => {
+                self.reconcile_notify.notify_one();
+                Err(BotError::Transport(format!(
+                    "result unknown: {error_detail}"
+                )))
+            }
+            CopyOrderExecutionOutcome::Rejected { reason, .. } => Err(BotError::Risk(reason)),
+        }
+    }
+}
+
+fn lot_of(row: &PgRow) -> BotResult<FillRiskLot> {
+    let amount = |column: &str| {
+        row.get::<String, _>(column)
+            .parse::<Decimal>()
+            .map_err(|error| BotError::Storage(format!("{column} of a lot: {error}")))
+    };
+    let levels: Value = row.get("triggered_levels");
+    Ok(FillRiskLot {
+        lot_id: row.get("lot_id"),
+        task_id: row.get("task_id"),
+        market_id: row.get("market_id"),
+        outcome_id: row.get("outcome_id"),
+        entry_price: amount("entry_price")?,
+        original_shares: amount("original_shares")?,
+        remaining_shares: amount("remaining_shares")?,
+        opened_at: row.get::<DateTime<Utc>, _>("opened_at"),
+        peak_price: amount("peak_price")?,
+        triggered_levels: serde_json::from_value(levels).unwrap_or_default(),
+        pending_exits: Vec::new(),
+        retired_exits: Vec::new(),
+    })
+}
+
+/// Give back money that is reserved for orders which never left.
+pub(crate) async fn release_expired_reservations(pool: &PgPool) -> BotResult<()> {
+    let now = Utc::now().timestamp();
+    for reservation in ReservationsRepo::list_active(pool).await? {
+        if reservation.expires_at > now
+            || reservation.order_id.is_some()
+            || reservation.venue_order_id.is_some()
+            || ReservationsRepo::has_linked_order_or_dispatch(
+                pool,
+                &reservation.id,
+                &reservation.order_intent_key,
+            )
+            .await?
+        {
+            continue;
+        }
+        ReservationsRepo::mark_released(pool, &reservation.user_id, &reservation.id, now).await?;
+    }
+    Ok(())
+}

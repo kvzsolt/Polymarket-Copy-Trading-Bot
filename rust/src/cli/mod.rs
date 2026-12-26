@@ -16,7 +16,6 @@ use rust_decimal::Decimal;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
-use uuid::Uuid;
 
 use crate::adapters::polymarket::clob::PolymarketClobClient;
 use crate::adapters::polymarket::data::PolymarketDataClient;
@@ -39,8 +38,8 @@ use crate::market_data::store::MarketStateStore;
 use crate::math::units::{EvmAddress, OrderSide};
 use crate::risk::AccountLossPolicy;
 use crate::runtime::{
-    BotRuntimeEngine, build_l2_session, build_polymarket_origins, build_polymarket_transport,
-    resolve_canonical_account_id, trader_tasks,
+    BotRuntimeEngine, build_execution_signer_mode, build_polymarket_origins,
+    build_polymarket_transport, obtain_l2_session, resolve_canonical_account_id, trader_tasks,
 };
 use crate::signing::eip712::LocalEoaSigner;
 use crate::storage::postgres::extended_repos::{LeaderHistoryRepo, StaleLocksRepo};
@@ -190,12 +189,12 @@ pub enum OrdersAction {
 
 #[derive(Debug, Clone, Args)]
 pub struct ReconcileArgs {
+    /// Wallet whose orders are checked. The configured one by default.
     #[arg(long)]
-    pub user_id: String,
+    pub user_id: Option<String>,
+    /// Only report, change nothing.
     #[arg(long)]
     pub dry_run: bool,
-    #[arg(long)]
-    pub command_id: Option<String>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -1784,23 +1783,25 @@ async fn run_reconcile_cmd(
     args: ReconcileArgs,
     config_opts: LoadConfigOptions,
 ) -> Result<(i32, Option<Value>), (i32, String)> {
-    if !args.dry_run && args.command_id.is_none() {
-        return Err((1, "live reconcile requires --command-id".into()));
-    }
-    if let Some(ref cid) = args.command_id {
-        let parsed =
-            Uuid::parse_str(cid).map_err(|_| (2, "invalid --command-id UUID".to_owned()))?;
-        if parsed.is_nil() {
-            return Err((2, "--command-id cannot be nil UUID".into()));
-        }
-    }
-
     let cfg =
         AppConfig::load(config_opts).map_err(|e| (1, format!("config_validation_failed: {e}")))?;
     let pool = Arc::new(connect_only(&cfg).await.map_err(|e| (1, e))?);
 
     let transport = build_polymarket_transport(&cfg).map_err(|e| (1, e.to_string()))?;
-    let l2 = build_l2_session(&cfg);
+    let failed = |error: BotError| (1, error.to_string());
+    let (signer, _, _) = build_execution_signer_mode(&cfg, &cfg.trading_mode()).map_err(failed)?;
+    let l2 = obtain_l2_session(&cfg, &transport, &signer)
+        .await
+        .map_err(failed)?;
+    let user_id = match args.user_id {
+        Some(wallet) => wallet.to_ascii_lowercase(),
+        None => cfg
+            .str_at(&["wallet", "funder_address"])
+            .to_ascii_lowercase(),
+    };
+    if user_id.is_empty() {
+        return Err((2, "set wallet.funder_address or pass --user-id".into()));
+    }
     let clob = PolymarketClobClient::new(transport.clone(), l2);
     let data_client = Arc::new(PolymarketDataClient::new(transport));
     let market_store = Arc::new(MarketStateStore::new(512, None));
@@ -1831,15 +1832,12 @@ async fn run_reconcile_cmd(
     );
 
     let mut report = reconciler
-        .reconcile_pending_orders_for_user(&args.user_id, args.dry_run)
+        .reconcile_pending_orders_for_user(&user_id, args.dry_run)
         .await
         .map_err(|e| (1, e.to_string()))?;
 
     if let Some(obj) = report.as_object_mut() {
         obj.insert("status".into(), json!("completed"));
-        if let Some(cid) = args.command_id {
-            obj.insert("command_id".into(), json!(cid));
-        }
     }
 
     Ok((0, Some(report)))

@@ -110,6 +110,43 @@ pub struct GammaMarketMetadata {
     pub resolved: bool,
 }
 
+/// Markets asked for in one request.
+const RESOLUTION_BATCH: usize = 20;
+
+/// The final value of one share of an outcome.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedOutcome {
+    pub condition_id: String,
+    pub token_id: String,
+    pub payout: Decimal,
+}
+
+fn resolved_outcomes(row: &Value) -> Option<Vec<ResolvedOutcome>> {
+    let market = GammaMarket::from_wire(row).ok()?;
+    let is_resolved = ["umaResolutionStatus", "resolutionStatus"]
+        .iter()
+        .any(|name| row.get(*name).and_then(Value::as_str) == Some("resolved"));
+    if !market.closed || !is_resolved {
+        return None;
+    }
+    // Also checks that the payouts of both outcomes add up to one.
+    let (numerators, denominator) =
+        parse_conserved_outcome_prices(row.get("outcomePrices")).ok()?;
+    let share = |numerator: u128| Decimal::from(numerator).checked_div(Decimal::from(denominator));
+    market
+        .trading_ids
+        .iter()
+        .zip(numerators)
+        .map(|(token_id, numerator)| {
+            Some(ResolvedOutcome {
+                condition_id: market.condition_id.clone(),
+                token_id: token_id.clone(),
+                payout: share(numerator)?,
+            })
+        })
+        .collect()
+}
+
 /// Finalised binary market resolution evidence from public Gamma.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GammaMarketResolution {
@@ -294,7 +331,8 @@ impl PolymarketGammaClient {
             .get_json(
                 PolymarketService::Gamma,
                 "/markets",
-                &[("condition_ids", &cond), ("limit", "2")],
+                // Without the flag the catalogue leaves closed markets out.
+                &[("condition_ids", &cond), ("closed", "true"), ("limit", "2")],
                 RequestAuth::None,
                 false,
             )
@@ -307,6 +345,35 @@ impl PolymarketGammaClient {
             })?;
 
         parse_gamma_resolution_document(&val, &cond, observed_at, validity_seconds)
+    }
+
+    /// What one share of every outcome pays, for those of `conditions` that are resolved.
+    ///
+    /// Markets that cannot be read are left out; the next call asks for them again.
+    pub async fn resolved_payouts(
+        &self,
+        conditions: &[String],
+    ) -> Result<Vec<ResolvedOutcome>, BotError> {
+        let mut outcomes = Vec::new();
+        for batch in conditions.chunks(RESOLUTION_BATCH) {
+            let limit = batch.len().to_string();
+            let mut query = vec![("closed", "true"), ("limit", limit.as_str())];
+            query.extend(batch.iter().map(|id| ("condition_ids", id.as_str())));
+            let rows = self
+                .transport
+                .get_json(
+                    PolymarketService::Gamma,
+                    "/markets",
+                    &query,
+                    RequestAuth::None,
+                    false,
+                )
+                .await?;
+            for row in Wire::array(Some(&rows), batch.len())? {
+                outcomes.extend(resolved_outcomes(row).unwrap_or_default());
+            }
+        }
+        Ok(outcomes)
     }
 
     /// Fetch single Gamma `/markets` row matching `condition_id` (`closed=true` then `closed=false`),
@@ -563,9 +630,11 @@ fn parse_gamma_resolution_document(
         .and_then(Value::as_bool)
         .ok_or_else(|| resolution_err("redemption_resolution_invalid"))?;
 
-    let status_val = row
-        .get("umaResolutionStatus")
-        .or_else(|| row.get("resolutionStatus"));
+    // Protocol V2 markets carry a null UMA status next to their own one.
+    let status_val = ["umaResolutionStatus", "resolutionStatus"]
+        .iter()
+        .filter_map(|name| row.get(*name))
+        .find(|status| !status.is_null());
     let uma_status: Option<String> = match status_val {
         None | Some(Value::Null) => None,
         Some(Value::String(s)) => Some(s.clone()),
@@ -584,7 +653,11 @@ fn parse_gamma_resolution_document(
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .and_then(|s| DateTime::parse_from_rfc3339(&s.replace('Z', "+00:00")).ok())
+            .and_then(|s| {
+                DateTime::parse_from_rfc3339(s)
+                    .or_else(|_| DateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S%.f%#z"))
+                    .ok()
+            })
             .map(|dt| dt.with_timezone(&Utc));
         let (nums, den) = parse_conserved_outcome_prices(row.get("outcomePrices"))?;
         (fin, nums, den)

@@ -1158,6 +1158,8 @@ pub struct AccountExposureSnapshot {
     pub total_position_cost_usdc: Decimal,
     /// Open holdings `(token_id, shares, avg_entry_price)` for mark-to-liquidation valuation.
     pub open_positions: Vec<(String, Decimal, Decimal)>,
+    /// Payout of resolved positions that are still to be redeemed.
+    pub unredeemed_usdc: Decimal,
     pub market_exposure_usdc: Decimal,
     pub event_exposure_usdc: Decimal,
     pub category_exposure_usdc: Decimal,
@@ -1219,6 +1221,7 @@ impl AccountExposureRepo {
                       SELECT condition_id, token_id
                       FROM positions
                       WHERE user_id = $1 AND ABS(size_tokens::numeric) > 0.000001
+                        AND lifecycle <> 'settled'
                       UNION
                       SELECT condition_id, token_id
                       FROM order_reservations
@@ -1226,12 +1229,12 @@ impl AccountExposureRepo {
                   ) scopes)::bigint AS open_count,
                  COALESCE((
                      SELECT SUM(ABS(size_tokens::numeric) * COALESCE(NULLIF(avg_entry_price, '')::numeric, 0::numeric))
-                     FROM positions WHERE user_id = $1 AND ABS(size_tokens::numeric) > 0.000001
+                     FROM positions WHERE user_id = $1 AND ABS(size_tokens::numeric) > 0.000001 AND lifecycle <> 'settled'
                  ), 0::numeric)::text AS total_cost,
                  (
                      COALESCE((
                          SELECT SUM(ABS(size_tokens::numeric) * COALESCE(NULLIF(avg_entry_price, '')::numeric, 0::numeric))
-                         FROM positions WHERE user_id = $1 AND condition_id = $2 AND ABS(size_tokens::numeric) > 0.000001
+                         FROM positions WHERE user_id = $1 AND condition_id = $2 AND ABS(size_tokens::numeric) > 0.000001 AND lifecycle <> 'settled'
                      ), 0::numeric)
                      + COALESCE((
                          SELECT SUM(reserved_usdc::numeric)
@@ -1239,6 +1242,11 @@ impl AccountExposureRepo {
                          WHERE user_id = $1 AND condition_id = $2 AND side = 'BUY' AND status = 'active'
                      ), 0::numeric)
                  )::text AS market_exp,
+                 COALESCE((
+                     SELECT SUM(ABS(size_tokens::numeric) * settlement_price::numeric)
+                     FROM positions
+                     WHERE user_id = $1 AND lifecycle = 'settled'
+                 ), 0::numeric)::text AS unredeemed,
                  COALESCE((
                      SELECT SUM(reserved_usdc::numeric)
                      FROM order_reservations
@@ -1279,6 +1287,7 @@ impl AccountExposureRepo {
                           AND p.condition_id = fl.condition_id
                           AND p.token_id = fl.token_id
                           AND ABS(p.size_tokens::numeric) > 0.000001
+                          AND p.lifecycle <> 'settled'
                          LEFT JOIN (
                              SELECT market_id, outcome_id, SUM(remaining_shares) AS lot_shares
                              FROM copy_task_risk_lots
@@ -1314,6 +1323,7 @@ impl AccountExposureRepo {
                     COALESCE(NULLIF(avg_entry_price, '')::numeric, 0::numeric)::text AS avg_px
              FROM positions
              WHERE user_id = $1 AND ABS(size_tokens::numeric) > 0.000001
+               AND lifecycle <> 'settled'
              LIMIT 1000",
         )
         .bind(user_id)
@@ -1340,6 +1350,7 @@ impl AccountExposureRepo {
             open_positions_count: open_count.max(0) as usize,
             total_position_cost_usdc: total_cost,
             open_positions,
+            unredeemed_usdc: parse_dec(&row.get::<String, _>("unredeemed")),
             market_exposure_usdc: market_exp,
             event_exposure_usdc: total_account_exp,
             category_exposure_usdc: total_account_exp,
@@ -1381,6 +1392,7 @@ impl AccountExposureRepo {
                             SUM(ABS(size_tokens::numeric) * COALESCE(NULLIF(avg_entry_price, '')::numeric, 0::numeric)) AS exp
                      FROM positions
                      WHERE user_id = $1 AND ABS(size_tokens::numeric) > 0.000001
+                       AND lifecycle <> 'settled'
                      GROUP BY condition_id
                      UNION ALL
                      SELECT condition_id,

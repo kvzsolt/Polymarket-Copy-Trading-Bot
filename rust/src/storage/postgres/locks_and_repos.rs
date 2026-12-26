@@ -17,6 +17,7 @@ use uuid::Uuid;
 use crate::error::{BotError, BotResult};
 use crate::policy::codecs::CopyTaskCodec;
 use crate::policy::domain::CopyTask;
+use crate::storage::postgres::position_ledger::{record_realized_pnl, trim_lots_to_positions};
 
 /// Canonical per-account financial advisory lock (`account-financial:v1:<scope>`).
 ///
@@ -1556,6 +1557,7 @@ impl OrdersAndFillsRepo {
                 SET size_tokens = EXCLUDED.size_tokens,
                     avg_entry_price = EXCLUDED.avg_entry_price,
                     lifecycle = 'active',
+                    settlement_price = NULL,
                     updated_at = now()",
         )
         .bind(user_id)
@@ -1669,48 +1671,7 @@ impl OrdersAndFillsRepo {
             None
         };
         if let Some(realized_pnl) = realized_pnl_opt {
-            sqlx::query(
-                "UPDATE fills
-                 SET fill_json = COALESCE(fill_json, '{}'::jsonb)
-                                 || jsonb_build_object('realized_pnl_usdc', $2::text)
-                 WHERE id = $1",
-            )
-            .bind(fill_id)
-            .bind(realized_pnl.to_string())
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| BotError::Storage(format!("record fill realized_pnl failed: {e}")))?;
-
-            if let Some(cid) = sqlx::query_scalar::<_, Uuid>(
-                "SELECT canonical_account_id FROM trade_accounts WHERE financial_scope = $1 LIMIT 1",
-            )
-            .bind(user_id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(|e| BotError::Storage(format!("lookup canonical account for loss_days failed: {e}")))?
-            {
-                let fin_rev: i64 = sqlx::query_scalar(
-                    "SELECT COALESCE((SELECT revision FROM trade_account_financial_state WHERE canonical_account_id = $1), 1)",
-                )
-                .bind(cid)
-                .fetch_one(&mut *tx)
-                .await
-                .unwrap_or(1);
-                sqlx::query(
-                    "INSERT INTO trade_account_loss_days (
-                         canonical_account_id, recognition_day, realized_net, financial_revision
-                     ) VALUES ($1, CURRENT_DATE, $2::numeric, $3)
-                     ON CONFLICT (canonical_account_id, recognition_day) DO UPDATE
-                        SET realized_net = trade_account_loss_days.realized_net + EXCLUDED.realized_net,
-                            financial_revision = GREATEST(trade_account_loss_days.financial_revision, EXCLUDED.financial_revision)",
-                )
-                .bind(cid)
-                .bind(realized_pnl.to_string())
-                .bind(fin_rev.max(1))
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| BotError::Storage(format!("upsert trade_account_loss_days failed: {e}")))?;
-            }
+            record_realized_pnl(&mut tx, user_id, fill_id, realized_pnl).await?;
         }
 
         if side.eq_ignore_ascii_case("SELL") {
@@ -2238,6 +2199,7 @@ impl OrdersAndFillsRepo {
         .execute(&mut *tx)
         .await
         .map_err(|e| BotError::Storage(format!("clear absent positions failed: {e}")))?;
+        trim_lots_to_positions(&mut tx, user_id).await?;
 
         tx.commit()
             .await
@@ -2270,6 +2232,22 @@ impl OrdersAndFillsRepo {
         .execute(&mut *tx)
         .await
         .map_err(|e| BotError::Storage(format!("mark_order_confirmed_absent failed: {e}")))?;
+        sqlx::query(
+            "UPDATE copy_task_risk_lots
+             SET pending_exits = (
+                     SELECT COALESCE(jsonb_agg(elem), '[]'::jsonb)
+                     FROM jsonb_array_elements(pending_exits) elem
+                     WHERE elem->>'idempotency_key' IS DISTINCT FROM $2
+                 ),
+                 updated_at = NOW()
+             WHERE follower_account = $1
+               AND pending_exits @> jsonb_build_array(jsonb_build_object('idempotency_key', $2::text))",
+        )
+        .bind(user_id)
+        .bind(idempotency_key)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| BotError::Storage(format!("release exit of an absent order failed: {e}")))?;
 
         tx.commit()
             .await

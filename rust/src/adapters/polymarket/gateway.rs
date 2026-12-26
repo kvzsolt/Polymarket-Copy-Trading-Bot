@@ -96,6 +96,14 @@ pub trait ClobGateway: Send + Sync {
         Box::pin(async { Ok(None) })
     }
 
+    /// Price of the last trade in an outcome. It stays readable after the market closed.
+    fn get_last_trade_price<'a>(
+        &'a self,
+        _token_id: &'a str,
+    ) -> BoxFuture<'a, Result<Option<Decimal>, BotError>> {
+        Box::pin(async { Ok(None) })
+    }
+
     /// Tell the venue to read balance and approval of a position again before it is sold.
     fn refresh_position_allowance<'a>(
         &'a self,
@@ -287,6 +295,13 @@ impl ClobGateway for DirectClobGateway {
             let market = self.clob.get_clob_market_v2(condition_id).await?;
             market.taker_fee_rate_for_token(token_id).map(Some)
         })
+    }
+
+    fn get_last_trade_price<'a>(
+        &'a self,
+        token_id: &'a str,
+    ) -> BoxFuture<'a, Result<Option<Decimal>, BotError>> {
+        Box::pin(self.clob.get_last_trade_price(token_id))
     }
 
     fn refresh_position_allowance<'a>(
@@ -944,6 +959,16 @@ impl ClobGateway for PaperExecutionGateway {
                 _ => Ok(Some(self.fee_rate())),
             }
         })
+    }
+
+    fn get_last_trade_price<'a>(
+        &'a self,
+        token_id: &'a str,
+    ) -> BoxFuture<'a, Result<Option<Decimal>, BotError>> {
+        match &self.venue {
+            Some(venue) => venue.get_last_trade_price(token_id),
+            None => Box::pin(async { Ok(None) }),
+        }
     }
 }
 

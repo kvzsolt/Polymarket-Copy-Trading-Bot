@@ -19,6 +19,20 @@ use crate::storage::postgres::locks_and_repos::CopyTaskRepo;
 
 /// `task:` keys of a trader file that are columns of `copy_tasks`, not policy configuration.
 const TASK_COLUMNS: [&str; 3] = ["monitoring_mode", "sizing_mode", "notifications_muted"];
+/// Every key a trader file may have; the loader adds `name`.
+const TRADER_KEYS: [&str; 4] = ["name", "wallet", "enabled", "task"];
+/// Policies the shared task format knows, but this engine does not carry out. Ignoring them would
+/// trade differently from what the file says.
+const UNSUPPORTED: [(&str, &str); 8] = [
+    ("reaction", "counter_trade"),
+    ("reaction", "buy_on_sells"),
+    ("reaction", "copy_merges"),
+    ("reaction", "copy_splits"),
+    ("reaction", "copy_conversions"),
+    ("spend", "one_entry_per_sports_type"),
+    ("limit", "enabled"),
+    ("conditional", "enabled"),
+];
 /// Largest page of `ExtendedCopyTaskRepo::list_tasks`.
 const LIST_PAGE: i64 = 1000;
 
@@ -67,6 +81,16 @@ fn task_from_trader(trader: &Value, follower: &str, run_mode: TaskRunMode) -> Bo
     };
     let name = text("name").ok_or_else(|| BotError::Config("trader file without a name".into()))?;
     let invalid = |detail: String| BotError::Config(format!("trader {name}: {detail}"));
+    if let Some(unknown) = trader
+        .as_object()
+        .into_iter()
+        .flat_map(Map::keys)
+        .find(|key| !TRADER_KEYS.contains(&key.as_str()))
+    {
+        return Err(invalid(format!(
+            "unknown key `{unknown}`; copy settings belong under task:"
+        )));
+    }
     let wallet = text("wallet").ok_or_else(|| invalid("wallet is required".into()))?;
     let task = trader
         .get("task")
@@ -78,10 +102,24 @@ fn task_from_trader(trader: &Value, follower: &str, run_mode: TaskRunMode) -> Bo
         .filter(|(key, _)| !TASK_COLUMNS.contains(&key.as_str()))
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect();
-    let enabled = trader
-        .get("enabled")
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
+    // YAML reads `no` and `off` as text. Taking that for a yes would trade against the file.
+    let enabled = match trader.get("enabled") {
+        None => true,
+        Some(Value::Bool(enabled)) => *enabled,
+        Some(other) => {
+            return Err(invalid(format!(
+                "enabled must be true or false, not {other}"
+            )));
+        }
+    };
+    for (section, key) in UNSUPPORTED {
+        let value = task.get(section).and_then(|section| section.get(key));
+        if value.is_some_and(|value| *value != Value::Bool(false)) {
+            return Err(invalid(format!(
+                "task.{section}.{key} is not supported by this version, set it to false"
+            )));
+        }
+    }
     let status = if enabled { "active" } else { "paused" };
     let column = |key: &str, default: Value| task.get(key).cloned().unwrap_or(default);
 
@@ -206,4 +244,60 @@ fn same_definition(stored: &CopyTask, wanted: &CopyTask) -> bool {
         && stored.notifications_muted == wanted.notifications_muted
         && CopyTaskCodec.encode_configuration_value(stored)
             == CopyTaskCodec.encode_configuration_value(wanted)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    /// The shipped example with some values changed; `task.x.y` addresses a nested one.
+    fn task(changes: &[(&str, Value)]) -> Result<CopyTask, String> {
+        let example = std::fs::read_to_string("config/traders/trader.yml.example")
+            .expect("shipped example")
+            .replace(&"00".repeat(20), &"11".repeat(20));
+        let mut file: Value = noyalib::from_str(&example).expect("yaml");
+        file["name"] = json!("whale");
+        for (path, value) in changes {
+            let mut place = &mut file;
+            for key in path.split('.') {
+                place = &mut place[key];
+            }
+            *place = value.clone();
+        }
+        task_from_trader(&file, "default", TaskRunMode::Paper).map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn a_trader_file_never_trades_against_what_it_says() {
+        let on = task(&[]).expect("the shipped example");
+        assert_eq!(on.status, CopyTaskStatus::Active);
+        let off = task(&[("enabled", json!(false))]).expect("valid");
+        assert_eq!(off.status, CopyTaskStatus::Paused);
+
+        for (key, value, expected) in [
+            // YAML 1.2 reads `enabled: no` as text.
+            ("enabled", json!("no"), "enabled must be true or false"),
+            (
+                "protective_risk",
+                json!({}),
+                "unknown key `protective_risk`",
+            ),
+            ("task.stop_loss", json!(40), "stop_loss"),
+            (
+                "task.reaction.counter_trade",
+                json!(true),
+                "task.reaction.counter_trade is not supported",
+            ),
+            (
+                "task.limit",
+                json!({"enabled": true}),
+                "task.limit.enabled is not supported",
+            ),
+        ] {
+            let error = task(&[(key, value)]).expect_err(expected);
+            assert!(error.contains(expected), "{error}");
+        }
+    }
 }

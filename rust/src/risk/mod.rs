@@ -8,11 +8,9 @@ use chrono::{DateTime, Utc};
 use dashmap::DashMap;
 use rust_decimal::{Decimal, RoundingStrategy};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::error::{BotError, BotResult};
 use crate::market_data::store::DepthLevel;
-use crate::policy::protective::{FillRiskLot, ProtectiveExitEngine, ProtectiveRiskPolicy};
 
 /// Canonical account-wide reservation admission version.
 pub const ACCOUNT_RISK_POLICY_VERSION: &str = "account_risk.v1";
@@ -794,99 +792,6 @@ impl NewBuyLossAuthority {
             high_water_neutral_equity: high_water,
             latched: false,
             latch_reason: None,
-        })
-    }
-}
-
-/// Active SELL reservation claim on a `DurableRiskLot`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ActiveLotSellClaim {
-    pub reservation_id: String,
-    pub order_id: Option<String>,
-    pub shares: Decimal,
-    /// `true` ONLY for partial protective layer claims (`sl:*`, `tp:*`); `false` for leader `COPY_SELL` and `CLOSE_ALL`.
-    pub partial_layer: bool,
-}
-
-/// Outcome of `FullRiskExitArbitrator::arbitrate`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProtectiveArbitrationOutcome {
-    pub cancel_partial_reservation_id: Option<String>,
-    pub free_allocation_id: Option<String>,
-    pub free_shares_to_exit: Decimal,
-    pub reason: String,
-}
-
-/// Arbitrates full-risk exits (`SL`, `TP`, `trailing_stop`) against active partial-layer, leader `COPY_SELL`, and `CLOSE_ALL` claims.
-#[derive(Debug, Default)]
-pub struct FullRiskExitArbitrator {
-    round_robin_cursor: Mutex<usize>,
-}
-
-impl FullRiskExitArbitrator {
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn arbitrate(
-        &self,
-        lot: &FillRiskLot,
-        policy: &ProtectiveRiskPolicy,
-        fresh_best_bid: Decimal,
-        active_claims: &[ActiveLotSellClaim],
-    ) -> BotResult<ProtectiveArbitrationOutcome> {
-        let decision = ProtectiveExitEngine.evaluate(lot, policy, fresh_best_bid)?;
-        if !decision.should_exit || !decision.terminal || decision.level_id.is_some() {
-            return Ok(ProtectiveArbitrationOutcome {
-                cancel_partial_reservation_id: None,
-                free_allocation_id: None,
-                free_shares_to_exit: Decimal::ZERO,
-                reason: decision.reason,
-            });
-        }
-
-        // 1. Select at most ONE `partial_layer == true` claim round-robin for venue cancellation;
-        // NEVER cancel leader `COPY_SELL` or `CLOSE_ALL` (`partial_layer == false`).
-        let partials: Vec<&ActiveLotSellClaim> =
-            active_claims.iter().filter(|c| c.partial_layer).collect();
-        let cancel_partial_reservation_id = if partials.is_empty() {
-            None
-        } else {
-            let mut guard = self
-                .round_robin_cursor
-                .lock()
-                .map_err(|_| BotError::Internal("arbitrator cursor poisoned".into()))?;
-            let idx = *guard % partials.len();
-            *guard = guard.wrapping_add(1);
-            Some(partials[idx].reservation_id.clone())
-        };
-
-        // 2. Compute `free_shares = lot.remaining_shares - sum(all active claims)`.
-        let claimed_total: Decimal = active_claims.iter().map(|c| c.shares).sum();
-        let free_shares = Decimal::ZERO.max(lot.remaining_shares - claimed_total);
-        let free_allocation_id = if free_shares > Decimal::ZERO {
-            let mut hasher = Sha256::new();
-            hasher.update(
-                format!(
-                    "{}|{}|{}|{}",
-                    lot.lot_id, decision.reason, lot.remaining_shares, free_shares
-                )
-                .as_bytes(),
-            );
-            Some(format!(
-                "protective-free:{}",
-                hex::encode(hasher.finalize())
-            ))
-        } else {
-            None
-        };
-
-        Ok(ProtectiveArbitrationOutcome {
-            cancel_partial_reservation_id,
-            free_allocation_id,
-            free_shares_to_exit: free_shares,
-            reason: decision.reason,
         })
     }
 }
