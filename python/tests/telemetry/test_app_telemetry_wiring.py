@@ -124,7 +124,7 @@ def test_run_application_reports_the_startup_roster_before_starting_monitors() -
     source = inspect.getsource(app._run_application)
 
     seed = source.index("telemetry_emitters.detection.roster_updated(len(active_owners))")
-    monitors = source.index("await onchain_runtime.start()")
+    monitors = source.index("await onchain_runtime.start(")
     assert seed < monitors, "the roster must be published before monitors start"
 
 

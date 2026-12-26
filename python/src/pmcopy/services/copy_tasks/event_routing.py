@@ -13,11 +13,12 @@ from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
+from functools import partial
 from hashlib import sha256
 import time
 from typing import Protocol
 
-from pmcopy.domain.detection import LeaderTradeEvent
+from pmcopy.domain.detection import LeaderTradeEvent, TradeSide
 from pmcopy.domain.source_time import TransportReceipt
 from pmcopy.services.observability.metrics import LatencyPhase
 from pmcopy.services.telemetry.latency import LatencyMeasurement, PipelineLatency
@@ -41,10 +42,28 @@ from pmcopy.services.copy_tasks.runtime import (
     RuntimeDecision,
     RuntimeExecutionEnvelope,
 )
+from pmcopy.services.execution.sell_retries import SellRetries
 from pmcopy.utils.logger import get_logger
 
 _ZERO = Decimal("0")
 logger = get_logger("CopyTaskEventProcessor")
+
+# Reasons for a copied sell not to go through that can be gone a moment later.
+_PASSING_SELL_FAILURES = frozenset(
+    {
+        "follower_snapshot_unavailable",
+        "market_data_unavailable",
+        "market_metadata_unavailable",
+        "reservation_conflict",
+        "reservation_insufficient",
+        "position_drift_unresolved",
+        "inflight_lock",
+        "cancelled",
+        "canceled",
+        "order_not_fillable",
+        "failed",
+    }
+)
 
 
 def _swallow_cancelled_budget_task(task: asyncio.Task[TaskBudgetSnapshot]) -> None:
@@ -343,6 +362,7 @@ class CopyTaskEventProcessor:
         self._execution = execution
         self._clock = clock
         self._freshness = SourceFreshnessPolicy(max_signal_age_seconds)
+        self._sell_retries = SellRetries()
         self._decision_observer = decision_observer
         self._latency = latency
 
@@ -388,6 +408,10 @@ class CopyTaskEventProcessor:
             evaluated_at = self._clock.now() if self._clock is not None else event.trade.detected_at
             result = await self._process_task(task, event)
             results.append(result)
+            if self._sell_is_due(event, result):
+                self._sell_retries.schedule(
+                    self._execution_identity(task, event), partial(self._repeat_sell, task, event)
+                )
             if not result.allowed:
                 logger.info(
                     "copy_task_skipped | task_id=%s leader=%s side=%s reason=%s "
@@ -417,6 +441,22 @@ class CopyTaskEventProcessor:
                     task, event, result, evaluated_at, self._freshness.max_age_seconds
                 )
         return tuple(results)
+
+    @staticmethod
+    def _sell_is_due(event: CopyTaskSourceEvent, result: TaskRouteResult) -> bool:
+        """Return whether a sell failed for a reason that can pass."""
+        return (
+            not result.allowed
+            and event.trade.side is TradeSide.SELL
+            and result.reason in _PASSING_SELL_FAILURES
+        )
+
+    async def _repeat_sell(self, task: CopyTask, event: CopyTaskSourceEvent) -> bool:
+        return not self._sell_is_due(event, await self._process_task(task, event))
+
+    async def close(self) -> None:
+        """Stop the pending sell attempts."""
+        await self._sell_retries.close()
 
     def reject_batch(
         self, tasks: tuple[CopyTask, ...], event: CopyTaskSourceEvent, reason: str

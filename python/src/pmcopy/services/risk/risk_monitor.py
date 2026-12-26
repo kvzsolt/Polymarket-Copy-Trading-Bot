@@ -138,6 +138,12 @@ async def _pre_reconcile_for_context(context: TradingContext) -> int:
         return 0
 
 
+async def _exit_attempt_id(context: TradingContext, signal_id: str) -> str:
+    """Give an exit a new id once its last order is final and the position is still there."""
+    next_id = getattr(context.orders_repo, "attempt_signal_id", None)
+    return signal_id if next_id is None else str(await next_id(context.user_id, signal_id))
+
+
 async def run_risk_check_for_context(
     context: TradingContext, *, pre_reconcile: bool = True
 ) -> None:
@@ -331,10 +337,13 @@ async def run_risk_check_for_context(
                     amount=sell_size,
                     max_slippage_bps=slippage_bps,
                     reason=reason,
-                    signal_id=_risk_exit_signal_id(
-                        pos,
-                        reason=reason,
-                        position_manager=getattr(context, "position_manager", None),
+                    signal_id=await _exit_attempt_id(
+                        context,
+                        _risk_exit_signal_id(
+                            pos,
+                            reason=reason,
+                            position_manager=getattr(context, "position_manager", None),
+                        ),
                     ),
                     condition_id=pos.condition_id,
                     recovery_metadata=_block_metadata,

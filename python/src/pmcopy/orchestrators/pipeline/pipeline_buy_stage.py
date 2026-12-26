@@ -201,7 +201,7 @@ async def _prepare_buy_execution_request(
         position_pct_cap.cap_notional_usdc,
     )
 
-    exposure_cap = await _resolve_exposure_cap(context, signal, snapshot)
+    exposure_cap = await _resolve_exposure_cap(context, signal.condition_id, snapshot)
     if not exposure_cap.allow:
         await skip(
             exposure_cap.reason,

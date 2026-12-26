@@ -311,6 +311,10 @@ async def startup_drift_check(
             per_user[runtime_user.user_id] = False
             all_clean = False
             continue
+        if getattr(user_state, "paper_account", None) is not None:
+            # A simulated account has no wallet that it could differ from.
+            per_user[runtime_user.user_id] = True
+            continue
         drift_svc = getattr(user_state, "position_drift_service", None)
         if drift_svc is None:
             per_user[runtime_user.user_id] = False

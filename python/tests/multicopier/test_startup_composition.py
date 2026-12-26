@@ -111,6 +111,9 @@ class _StartupHarness:
             async def other_mode_with_fills(self, account_id, *, mode):
                 return None
 
+            async def seconds_since_last_run(self, account_id):
+                return 0.0
+
             async def acquire(self, account_id, *, mode):
                 harness.leases_acquired.append((str(account_id), mode))
                 return SimpleNamespace(acquired=True, held_by=None)
@@ -451,6 +454,9 @@ async def test_second_writer_for_the_same_wallet_fails_closed_before_venue_runti
 
         async def other_mode_with_fills(self, account_id, *, mode):
             return None
+
+        async def seconds_since_last_run(self, account_id):
+            return 0.0
 
         async def acquire(self, account_id, *, mode):
             harness.leases_acquired.append((str(account_id), mode))

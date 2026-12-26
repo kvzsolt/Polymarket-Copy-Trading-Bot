@@ -341,8 +341,10 @@ class CopyTaskV1RuntimeHandle:
         settlement_factory: Callable[[object], TaskBudgetReconciliationService] | None = None,
         leader_balance_cache: CachedCollateralBalanceReader | None = None,
         task_cache: CachedCopyTaskReader | None = None,
+        processor: CopyTaskEventProcessor | None = None,
     ) -> None:
         self.bundle = bundle
+        self._processor = processor
         self.restored_task_count = int(restored_task_count)
         self.swept_reservation_count = int(swept_reservation_count)
         self.restored_lot_count = int(restored_lot_count)
@@ -408,6 +410,8 @@ class CopyTaskV1RuntimeHandle:
         if self._closed:
             return
         self._closed = True
+        if self._processor is not None:
+            await self._processor.close()
         try:
             async with asyncio.timeout(self._shutdown_timeout_seconds):
                 if self.bundle.workers is not None:
@@ -658,6 +662,7 @@ async def start_v1_copy_task_runtime(
         execution_adapter=execution_adapter,
         protective_bindings=protective_bindings,
         account_dispatcher=account_dispatcher,
+        processor=processor,
         shutdown_timeout_seconds=tasks_config.workers.shutdown_timeout_seconds,
         settlement_factory=_make_settlement,
         leader_balance_cache=leader_balance_cache,

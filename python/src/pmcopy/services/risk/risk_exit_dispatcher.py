@@ -60,7 +60,7 @@ def _risk_exit_signal_id(
     in-flight prior POST (previously ``time.time_ns()`` produced a fresh key
     every tick, defeating dedup and causing oversell/phantom-prune storms).
 
-    The key is ``risk:{reason}:{condition_id}:{token_id}:{epoch}`` where
+    The key is ``risk:{reason}:{epoch}:{condition_id}:{token_id}`` where
     ``epoch`` is the in-memory tracked position's ``entry_time`` (which resets
     on re-entry, so a freshly re-entered position is not dedup-suppressed by
     the prior position's one-shot trim). When the tracked position is absent
@@ -92,7 +92,9 @@ def _risk_exit_signal_id(
         avg_entry = str(getattr(pos, "avg_entry_price", "") or "")
         size_tokens = str(getattr(pos, "size_tokens", "") or "")
         epoch = _stable_hash(f"{condition_id}|{token_id}|{leader_id}|{avg_entry}|{size_tokens}")
-    return f"risk:{reason}:{condition_id}:{token_id}:{epoch}"
+    # Stored signal ids are cut at 160 characters, and the two ids alone nearly fill that: the
+    # epoch has to come before them to tell two positions in the same token apart.
+    return f"risk:{reason}:{epoch}:{condition_id}:{token_id[-24:]}"
 
 
 def _stable_hash(value: str) -> str:

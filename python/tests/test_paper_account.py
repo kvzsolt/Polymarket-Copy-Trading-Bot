@@ -22,9 +22,11 @@ RESOLVED = {
 
 def test_older_and_newer_markets_are_read() -> None:
     newer = {
+        "version": "v2",
         "closed": True,
         "umaResolutionStatus": None,
         "resolutionStatus": "resolved",
+        "clobTokenIds": '["33", "44"]',
         "positionIds": ["11", "22"],
         "outcomePrices": ["0.5", "0.5"],
     }

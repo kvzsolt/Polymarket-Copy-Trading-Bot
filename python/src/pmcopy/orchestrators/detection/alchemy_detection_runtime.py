@@ -269,15 +269,18 @@ class AlchemyDetectionRuntime:
             self._ws.schedule_reconcile(self._build_desired_slots())
         self._notify_status_changed()
 
-    async def start(self) -> None:
-        """Start singleton WebSocket subscriptions, 60s telemetry, and TTL sweeper."""
+    async def start(self, *, missed_seconds: float = 0.0) -> None:
+        """Start singleton WebSocket subscriptions, 60s telemetry, and TTL sweeper.
+
+        ``missed_seconds`` is the time since the last run; its trades are looked up first.
+        """
         if self._running:
             return
         self._running = True
         self._stop_event.clear()
         assert self._ws is not None
         desired = self._build_desired_slots()
-        await self._ws.start(desired)
+        await self._ws.start(desired, missed_seconds=missed_seconds)
         self._telemetry_task = asyncio.create_task(
             self._meter.run_telemetry_loop(
                 self._stop_event,
@@ -314,6 +317,9 @@ class AlchemyDetectionRuntime:
         self._reservation_sm.expire_all_active()
         if self._ws is not None:
             await self._ws.stop()
+        close_sink = getattr(self._sink, "close", None)
+        if close_sink is not None:
+            await close_sink()
         self._notify_status_changed()
 
     def _build_desired_slots(self) -> dict[str, SlotSubscription]:

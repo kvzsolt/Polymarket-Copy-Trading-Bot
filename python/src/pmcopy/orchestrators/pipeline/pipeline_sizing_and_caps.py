@@ -513,7 +513,7 @@ async def _day_start_equity(context: TradingContext, equity_usdc: Decimal) -> De
 
 async def _resolve_exposure_cap(
     context: TradingContext,
-    signal: TradeSignal,
+    condition_id: str,
     snapshot: AccountRiskSnapshot,
 ) -> _BuyRiskCap:
     """Apply the account limits that do not depend on the tiered policy."""
@@ -530,7 +530,7 @@ async def _resolve_exposure_cap(
         logger.warning("daily_loss_limit_not_checked | user=%s", context.user_id)
     headroom = exposure_headroom(
         snapshot=snapshot,
-        condition_id=signal.condition_id,
+        condition_id=condition_id,
         reserved_by_market=reserved,
         day_start_equity_usdc=day_start,
         risk=_trade_config(context).risk,

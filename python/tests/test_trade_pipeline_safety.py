@@ -1661,7 +1661,7 @@ async def test_sell_insufficient_balance_syncs_local_position_from_live_holdings
 
 
 @pytest.mark.asyncio
-async def test_sell_insufficient_balance_deletes_local_position_when_live_holding_is_zero(
+async def test_an_empty_live_holding_postpones_the_sell_and_keeps_the_position(
     tmp_path,
 ):
     async with _pg_pool() as pool:
@@ -1698,10 +1698,11 @@ async def test_sell_insufficient_balance_deletes_local_position_when_live_holdin
 
         assert len(results) == 1
         assert results[0].status == "skipped"
-        assert results[0].reason == "SELL size is zero"
-        assert (
-            await ctx.positions_repo.get_position("user1", "cond1", token_id=FAKE_TOKEN_ID) is None
-        )
+        # The public list lags behind new fills; the position sync removes what is really gone.
+        assert results[0].reason == "live_holdings_empty"
+        assert await ctx.positions_repo.get_position("user1", "cond1", token_id=FAKE_TOKEN_ID)
+        async with pool.acquire() as conn:
+            assert await conn.fetchval("SELECT status FROM processed_trades") == "retryable_failed"
 
 
 @pytest.mark.asyncio
@@ -1824,7 +1825,9 @@ async def test_sell_realized_pnl_uses_known_updated_position_cost(
         pnl_tracker = MagicMock()
         ctx.pnl_tracker = pnl_tracker
         ctx.positions_repo.get_position = AsyncMock(
-            return_value=SimpleNamespace(size_tokens=Decimal("20"), avg_entry_price=None)
+            return_value=SimpleNamespace(
+                size_tokens=Decimal("20"), avg_entry_price=None, leader_id="leader1"
+            )
         )
         # PR #108 fix: atomic append_fill + apply replaces the two-call
         # sequence in `execute_trades`; the mock returns ``(fill_id,
@@ -1871,7 +1874,9 @@ async def test_sell_realized_pnl_preserves_unknown_position_cost(
         pnl_tracker = MagicMock()
         ctx.pnl_tracker = pnl_tracker
         ctx.positions_repo.get_position = AsyncMock(
-            return_value=SimpleNamespace(size_tokens=Decimal("20"), avg_entry_price=None)
+            return_value=SimpleNamespace(
+                size_tokens=Decimal("20"), avg_entry_price=None, leader_id="leader1"
+            )
         )
         # A source trade's price is not evidence of the follower's entry cost.
         ctx.fills_repo.append_fill_and_apply = AsyncMock(return_value=(1, None))

@@ -918,7 +918,8 @@ async def _execute_trades_impl(
                     },
                 )
                 is_terminal = exec_result.status == "rejected" or (
-                    getattr(exec_req, "order_type", None) is ExecutionOrderType.FAK
+                    signal.side == "BUY"
+                    and getattr(exec_req, "order_type", None) is ExecutionOrderType.FAK
                     and exec_result.status in {"canceled", "cancelled", "expired"}
                 )
                 max_non_terminal_attempts = _max_non_terminal_failure_attempts(context)

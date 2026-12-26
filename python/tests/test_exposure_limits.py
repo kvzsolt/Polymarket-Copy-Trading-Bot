@@ -148,7 +148,7 @@ async def test_the_limits_apply_with_the_tiered_policy_off(monkeypatch) -> None:
     )
     snapshot = await trade_pipeline._fetch_balance_snapshot(context, "market", "leader")
 
-    cap = await _resolve_exposure_cap(context, SimpleNamespace(condition_id="market"), snapshot)
+    cap = await _resolve_exposure_cap(context, "market", snapshot)
 
     assert cap.allow
     assert cap.cap_notional_usdc == room - 4

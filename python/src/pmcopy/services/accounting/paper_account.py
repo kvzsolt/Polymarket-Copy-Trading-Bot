@@ -38,15 +38,19 @@ def _items(raw: object) -> list[str]:
 def market_payouts(market: Mapping[str, Any]) -> dict[str, Decimal]:
     """Return the final value of one share per token, empty until the market is resolved.
 
-    Older markets report ``umaResolutionStatus`` and ``clobTokenIds``, newer ones
-    ``resolutionStatus`` and ``positionIds``.
+    Protocol V2 markets report ``resolutionStatus`` and trade their ``positionIds``, the others
+    report ``umaResolutionStatus`` and trade their ``clobTokenIds``.
     """
 
-    resolved = "resolved" in (market.get("umaResolutionStatus"), market.get("resolutionStatus"))
-    if market.get("closed") is not True or not resolved:
+    status, token_ids = (
+        ("resolutionStatus", "positionIds")
+        if market.get("version") == "v2"
+        else ("umaResolutionStatus", "clobTokenIds")
+    )
+    if market.get("closed") is not True or market.get(status) != "resolved":
         return {}
     try:
-        tokens = _items(market.get("clobTokenIds")) or _items(market.get("positionIds"))
+        tokens = _items(market.get(token_ids))
         prices = [Decimal(price) for price in _items(market.get("outcomePrices"))]
     except (InvalidOperation, ValueError):
         return {}

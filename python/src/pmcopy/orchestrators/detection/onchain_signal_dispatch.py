@@ -53,6 +53,7 @@ from typing import Any, Protocol, cast
 
 from pmcopy.application.copy_trade_service import CopyTradeIdentityBuilder
 from pmcopy.domain.detection import DetectionMode
+from pmcopy.services.execution.sell_retries import SellRetries
 from pmcopy.services.observability.metrics import (
     METRIC_DETECTION_SIGNALS,
     METRIC_DETECTION_SIGNALS_DEDUPED,
@@ -618,6 +619,8 @@ class OnchainSignalDispatchAdapter:
         self._sell_fraction_resolver = sell_fraction_resolver
         self._observer = observer
         self._logger = logger if logger is not None else get_logger("OnchainSignalDispatch")
+        self._trade_identity = CopyTradeIdentityBuilder()
+        self._sell_retries = SellRetries()
         self._claim_policy = (
             claim_policy
             if claim_policy is not None
@@ -729,6 +732,9 @@ class OnchainSignalDispatchAdapter:
             ),
             return_exceptions=True,
         )
+        if signal.side == "SELL" and not signal.provisional:
+            for ctx, _decision in admitted:
+                await self._repeat_failed_sell(ctx, leader_lower, raw)
         copied_user_ids: list[str] = []
         cancelled_exc: asyncio.CancelledError | None = None
         for (ctx, decision), result in zip(admitted, results, strict=True):
@@ -755,6 +761,27 @@ class OnchainSignalDispatchAdapter:
         self._track_pending_copy(signal, copied_user_ids)
         if cancelled_exc is not None:
             raise cancelled_exc
+
+    async def _repeat_failed_sell(self, ctx: Any, leader: str, raw: Mapping[str, object]) -> None:
+        """Schedule another attempt when the pipeline left this sell open."""
+
+        trade_key = self._trade_identity.build(ctx.user_id, leader, raw)
+
+        async def is_done() -> bool:
+            row = await ctx.orders_repo.get_processed_trade(trade_key) or {}
+            return not str(row.get("status") or "").startswith("retryable_failed")
+
+        async def attempt() -> bool:
+            await self._execute_trades(ctx, leader, [dict(raw)], self._clock())
+            return await is_done()
+
+        if not await is_done():
+            self._sell_retries.schedule(trade_key, attempt)
+
+    async def close(self) -> None:
+        """Stop the pending sell attempts."""
+
+        await self._sell_retries.close()
 
     @staticmethod
     def _reached_venue(result: Any) -> bool:

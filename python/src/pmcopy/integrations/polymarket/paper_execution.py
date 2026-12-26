@@ -80,7 +80,9 @@ class PaperOrderSimulator:
             shares = (size / price_limit).quantize(_SHARE_QUANTUM, rounding=ROUND_DOWN)
             _positive(shares, field="derived share size")
         else:
-            shares = size
+            # The venue cuts a sell to whole hundredths of a share as well.
+            shares = size.quantize(_SHARE_QUANTUM, rounding=ROUND_DOWN)
+            _positive(shares, field="size")
 
         now = self._clock()
         order_id = _new_order_id()

@@ -13,6 +13,7 @@ from pmcopy.adapters.time.clock import MonotonicClock
 from pmcopy.storage.postgres.orders_records import (
     _DEFAULT_STALE_LOCK_TAKEOVER_SECONDS,
     _DIRECT_EXPIRABLE_STALE_LOCK_STATUSES,
+    _OPEN_ORDER_STATUSES,
     _STALE_LOCK_AGE_EXPR,
     _STALE_SUBMISSION_LOCK_STATUSES,
     _json_str,
@@ -159,6 +160,59 @@ class _OrdersLocksMixin:
                     correlation_ids,
                 )
         return returned is not None
+
+    async def attempt_signal_id(self, user_id: str, signal_id: str) -> str:
+        """Return the id for the next order of a sell that may need several.
+
+        An order whose outcome is open keeps its id, so nothing is sent twice. Once it is final, a
+        sell that is still due gets a new one; before, the finished order blocked it forever. A
+        filled order counts as final after a minute, when the position shows the fill for sure.
+        """
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                """
+                SELECT o.request_json->>'signal_id' AS signal_id,
+                       CASE WHEN f.booked_at IS NULL THEN o.status = ANY($3::text[])
+                            ELSE f.booked_at > now() - interval '1 minute' END AS is_open
+                FROM orders o
+                LEFT JOIN LATERAL (
+                    SELECT MAX(created_at) AS booked_at FROM fills
+                    WHERE user_id = o.user_id AND order_id = o.order_id
+                ) f ON TRUE
+                WHERE o.user_id = $1
+                  AND (o.request_json->>'signal_id' = $2
+                       OR starts_with(o.request_json->>'signal_id', $2 || '#'))
+                """,
+                user_id,
+                signal_id,
+                list(_OPEN_ORDER_STATUSES),
+            )
+        for row in rows:
+            if row["is_open"]:
+                return str(row["signal_id"])
+        return signal_id if not rows else f"{signal_id}#{len(rows) + 1}"
+
+    async def has_open_buy(self, user_id: str, token_id: str) -> bool:
+        """Return whether a recent BUY of ``token_id`` may still turn into a position."""
+        async with self._pool.acquire() as conn:
+            found = await conn.fetchval(
+                """
+                SELECT 1 FROM orders o
+                WHERE o.user_id = $1 AND o.request_json->>'token_id' = $2
+                  AND UPPER(o.request_json->>'side') = 'BUY'
+                  AND o.status = ANY($3::text[])
+                  AND o.created_at > now() - interval '15 minutes'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM fills f
+                      WHERE f.user_id = o.user_id AND f.order_id = o.order_id
+                  )
+                LIMIT 1
+                """,
+                user_id,
+                token_id,
+                list(_OPEN_ORDER_STATUSES),
+            )
+        return found is not None
 
     async def is_submission_locked(self, key: str) -> bool:
         """Return whether a fresh submission lock blocks this identity."""

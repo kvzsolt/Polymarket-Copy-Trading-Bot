@@ -83,6 +83,15 @@ _UNCONFIRMED_SUBMISSION_STATES = (
     "reconciliation_required",
 )
 
+# An order in one of these may still change, as long as no fill of it is booked: the status of a
+# filled order can stay ``matched``.
+_OPEN_ORDER_STATUSES = (
+    *_UNCONFIRMED_SUBMISSION_STATES,
+    "pending_lock",
+    "pending",
+    "submitting",
+)
+
 _STALE_SUBMISSION_LOCK_STATUSES = (
     "pending_lock",
     "submitting",

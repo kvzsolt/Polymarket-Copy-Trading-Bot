@@ -37,6 +37,34 @@ from pmcopy.utils.logger import (
 logger = get_logger("TradePipeline")
 
 
+async def _retry_sell_later(
+    context: TradingContext,
+    signal: TradeSignal,
+    leader_id: str,
+    trade_key: str,
+    results: list[TradePipelineResult],
+    reason: str,
+) -> None:
+    """Leave the sell open for another attempt."""
+    logger.warning(
+        "sell_postponed | cond=%s token=%s reason=%s",
+        signal.condition_id[:12],
+        shorten_addr(signal.token_id, 8, 6),
+        reason,
+    )
+    await context.orders_repo.mark_processed_trade(
+        trade_key=trade_key,
+        user_id=context.user_id,
+        leader_id=leader_id,
+        tx_hash=signal.tx_hash,
+        side=signal.side,
+        asset=signal.token_id,
+        condition_id=signal.condition_id,
+        status=_RETRYABLE_FAILED_STATUS,
+    )
+    results.append(TradePipelineResult(trade_key, "skipped", reason, None))
+
+
 async def _prepare_sell_execution_request(
     *,
     context: TradingContext,
@@ -62,6 +90,12 @@ async def _prepare_sell_execution_request(
     pos = await context.positions_repo.get_position(
         context.user_id, signal.condition_id, token_id=signal.token_id
     )
+    if pos is None and await context.orders_repo.has_open_buy(context.user_id, signal.token_id):
+        # The leader bought and sold again before our own buy was confirmed.
+        await _retry_sell_later(
+            context, signal, leader_id, trade_key, results, "own_buy_not_confirmed_yet"
+        )
+        return None, None
     if pos is None:
         # No exact (condition_id, token_id) match — check if we hold the *other* outcome token.
         candidates = await context.positions_repo.list_positions_for_condition(
@@ -251,12 +285,13 @@ async def _prepare_sell_execution_request(
                     "clamped_sell_tokens": float(venue_sell_cap),
                 },
             )
-            if venue_sell_cap <= Decimal("0") and live_sellable_tokens <= Decimal("0"):
-                await context.positions_repo.delete_position(
-                    context.user_id,
-                    signal.condition_id,
-                    token_id=signal.token_id,
+            if live_sellable_tokens <= 0:
+                # The public position list lags behind new fills, so an empty answer does not
+                # prove that the shares are gone. The position sync removes them if they are.
+                await _retry_sell_later(
+                    context, signal, leader_id, trade_key, results, "live_holdings_empty"
                 )
+                return None, None
             max_sell_tokens = venue_sell_cap
     else:
         # P2-m: live-holdings fetch returned None (transport error /
@@ -422,7 +457,7 @@ async def _prepare_sell_execution_request(
         amount=sell_tokens,
         max_slippage_bps=resolve_slippage_tolerance_bps(context, 200),
         reason="leader_sell",
-        signal_id=signal.tx_hash,
+        signal_id=await context.orders_repo.attempt_signal_id(context.user_id, signal.tx_hash),
         condition_id=signal.condition_id,
         recovery_metadata=sell_recovery_metadata,
         order_type=ExecutionOrderType.FAK,

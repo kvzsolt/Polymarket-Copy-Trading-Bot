@@ -51,6 +51,12 @@ class AbstractOrderRepository(ABC):
     """Order submission, idempotency, fills, and processed-trade tracking."""
 
     @abstractmethod
+    async def attempt_signal_id(self, user_id: str, signal_id: str) -> str: ...
+
+    @abstractmethod
+    async def has_open_buy(self, user_id: str, token_id: str) -> bool: ...
+
+    @abstractmethod
     async def try_acquire_submission_lock(
         self,
         key: str,

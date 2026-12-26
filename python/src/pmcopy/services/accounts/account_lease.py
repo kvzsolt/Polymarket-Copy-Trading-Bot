@@ -32,7 +32,7 @@ from __future__ import annotations
 import asyncio
 import socket
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 from pmcopy.adapters.time.clock import MonotonicClock, SystemMonotonicClock
@@ -102,6 +102,14 @@ class AccountLeaseManager:
     @property
     def held_accounts(self) -> tuple[CopierAccountId, ...]:
         return tuple(self._held.values())
+
+    async def seconds_since_last_run(self, account: CopierAccountId) -> float:
+        """Return how long no process worked for this account, zero before the first run."""
+        last = await self._repo.get(account.value)
+        if last is None:
+            return 0.0
+        stopped_at = last.released_at or last.renewed_at
+        return max(0.0, (datetime.now(timezone.utc) - stopped_at).total_seconds())
 
     async def other_mode_with_fills(self, account: CopierAccountId, *, mode: str) -> str | None:
         """Return the other mode this account already traded in on this database, if any.

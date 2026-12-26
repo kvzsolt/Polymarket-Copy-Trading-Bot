@@ -22,7 +22,12 @@ from pmcopy.application.runtime_state import (
     resolve_leader_wallet,
     resolve_reservations_repo,
 )
+from pmcopy.application.trading_context import TradingContext
 from pmcopy.domain.source_time import SourceTimestampParser, TransportReceipt
+from pmcopy.orchestrators.pipeline.pipeline_sizing_and_caps import (
+    _fetch_balance_snapshot,
+    _resolve_exposure_cap,
+)
 from pmcopy.services.observability.metrics import LatencyPhase
 from pmcopy.services.telemetry.latency import PipelineLatency
 from pmcopy.domain.detection import (
@@ -611,6 +616,15 @@ class TradingContextTaskSnapshotProvider:
                 return ()
             return tuple(await self._risk_lots.list_open(user_id))
 
+        orders = getattr(context, "orders_repo", None)
+        if (
+            event.trade.side is TradeSide.SELL
+            and orders is not None
+            and await orders.has_open_buy(user_id, event.trade.token_id)
+        ):
+            # The leader bought and sold again before our own buy was confirmed.
+            raise TaskSnapshotUnavailable("a buy of this token is not confirmed yet")
+
         balance, positions, raw_reserved, leader_observation, open_lots = await asyncio.gather(
             self._balance_reader.read(wallet),
             positions_repo.list_open_positions(user_id),
@@ -742,12 +756,14 @@ class TradingContextTaskExecutionAdapter:
                 TaskExecutionDisposition.PRE_POST_REJECTED,
                 reason="market_data_unavailable",
             )
+        limits = asyncio.create_task(self._account_limit(context, command))
         try:
             metadata = await market_data.require_execution_metadata(
                 command.token_id,
                 condition_id=command.condition_id,
             )
         except Exception as exc:
+            limits.cancel()
             logger.warning(
                 "copy_task_metadata_unavailable",
                 extra={"task_id": command.task.task_id, "error_type": type(exc).__name__},
@@ -756,6 +772,9 @@ class TradingContextTaskExecutionAdapter:
                 TaskExecutionDisposition.PRE_POST_REJECTED,
                 reason="market_metadata_unavailable",
             )
+        limit = await limits
+        if limit is not None:
+            return TaskExecutionOutcome(TaskExecutionDisposition.PRE_POST_REJECTED, reason=limit)
         execution_config = getattr(getattr(context, "config", None), "execution", None)
         execution_mode = getattr(execution_config, "trading_mode", "unknown")
         recovery_metadata: dict[str, object] = {
@@ -781,6 +800,12 @@ class TradingContextTaskExecutionAdapter:
             and leader_sell_fraction > _ZERO
         ):
             live_position_size = command.amount / leader_sell_fraction
+        signal_id = command.signal_id
+        orders = getattr(context, "orders_repo", None)
+        if command.side == "SELL" and orders is not None:
+            signal_id = await orders.attempt_signal_id(
+                str(getattr(context, "user_id", "")), signal_id
+            )
         intent = ExecutionIntent(
             user_id=str(getattr(context, "user_id", "")),
             condition_id=command.condition_id,
@@ -789,9 +814,9 @@ class TradingContextTaskExecutionAdapter:
             size=command.amount,
             price=command.price_limit,
             notional_usdc=command.notional_usdc,
-            idempotency_key=command.signal_id,
+            idempotency_key=signal_id,
             source="copy_trade",
-            signal_id=command.signal_id,
+            signal_id=signal_id,
             leader_wallet=command.source_event.trade.leader_wallet,
             max_slippage_bps=int(command.task.price.max_slippage_percent * Decimal("100")),
             reason="copy_task",
@@ -823,6 +848,28 @@ class TradingContextTaskExecutionAdapter:
         if not isinstance(result, ExecutionCoordinatorResult):
             raise TaskExecutionUnavailable("execution coordinator returned an invalid result")
         return self._outcome(result)
+
+    @staticmethod
+    async def _account_limit(context: object, command: TaskExecutionCommand) -> str | None:
+        """Return which limit of ``risk.yml`` the BUY of this command would break."""
+
+        if command.side != "BUY" or not isinstance(context, TradingContext):
+            return None
+        try:
+            snapshot = await _fetch_balance_snapshot(
+                context, command.condition_id, command.source_event.trade.leader_wallet
+            )
+            if snapshot is None:
+                return "balance_unavailable"
+            cap = await _resolve_exposure_cap(context, command.condition_id, snapshot)
+        except Exception as exc:
+            logger.warning("account_limits_unavailable | error=%r", exc)
+            return "account_limits_unavailable"
+        if not cap.allow:
+            return cap.reason
+        if command.notional_usdc > cap.cap_notional_usdc:
+            return "account_limit_too_low_for_this_copy"
+        return None
 
     def _context(self, follower_account: str) -> object:
         context = self._contexts.resolve(follower_account)

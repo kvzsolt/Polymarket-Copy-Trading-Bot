@@ -428,6 +428,7 @@ async def _run_application(
     # below; graceful shutdown releases via ``_shutdown_runtime`` (and the
     # client registry on exception paths).
     account_lease_manager = AccountLeaseManager(pool=_pool)
+    offline_seconds = 0.0
     for runtime_user in runtime_users:
         account = CopierAccountId.from_runtime_user(runtime_user)
         other_mode = await account_lease_manager.other_mode_with_fills(account, mode=mode)
@@ -439,6 +440,9 @@ async def _run_application(
             )
             await account_lease_manager.release_all()
             return 1
+        offline_seconds = max(
+            offline_seconds, await account_lease_manager.seconds_since_last_run(account)
+        )
         lease_outcome = await account_lease_manager.acquire(account, mode=mode)
         if not lease_outcome.acquired:
             held_by = lease_outcome.held_by
@@ -742,6 +746,8 @@ async def _run_application(
     inventory_startup = InitialInventorySync(application.readiness)
     for runtime_user in runtime_users:
         user_state = user_states.get(runtime_user.user_id)
+        if user_state is not None and user_state.paper_account is not None:
+            continue
         manual_sync = user_state.manual_sync_service if user_state else None
         await inventory_startup.initialize(manual_sync)
 
@@ -1255,7 +1261,7 @@ async def _run_application(
                 status_changed=_alchemy_source_changed,
                 provider_runtime=provider_runtime,
             )
-            await onchain_runtime.start()
+            await onchain_runtime.start(missed_seconds=offline_seconds)
             if v1_runtime is not None and monitored_leaders:
                 with contextlib.suppress(TimeoutError, Exception):
                     async with asyncio.timeout(1.5):

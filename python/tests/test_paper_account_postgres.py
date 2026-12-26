@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -141,6 +141,8 @@ async def paper_account() -> AsyncIterator[PaperAccount]:
                         "detection": {"onchain": {"alchemy_wss_url": f"wss://{ALCHEMY}"}},
                         "execution": {"trading_mode": "paper", "reservations_enabled": True},
                         "copy_trading": {"copy_tasks": {"enabled": True}},
+                        # Leave the limits to those of the account.
+                        "sizing": {"max_position_pct": 1, "copyable_balance_percent": 100},
                     }
                 ),
             )
@@ -209,6 +211,34 @@ async def test_paper_trades_change_the_simulated_cash_only() -> None:
         [holding] = await account.state.paper_account.holdings()
         assert holding["asset"] == TOKEN
         assert await get_my_balance(FOLLOWER) == Decimal(350) - holding["currentValue"]
+
+
+async def test_the_account_limits_hold_for_tasks() -> None:
+    """The market limit is 35, so the eighth copy of 5 dollars does not fit any more."""
+
+    async with paper_account() as account:
+        async with account.running():
+            await follow_leader(account)
+        for _ in range(8):
+            async with account.running():
+                await account.leader("BUY", "20")
+        async with account.pool.acquire() as connection:
+            assert await connection.fetchval("SELECT COUNT(*) FROM fills") == 7
+
+
+async def test_a_sold_fraction_is_cut_to_hundredths_like_on_the_exchange() -> None:
+    async with paper_account() as account:
+        async with account.running():
+            await follow_leader(account)
+            await account.leader("BUY", "20")
+        bought = await account.shares()
+        third = str(Decimal(1) / 3)
+
+        async with account.running():
+            await account.leader("SELL", "7", _leader_sell_fraction=third)
+
+        sold = bought - await account.shares()
+        assert sold == (bought / 3).quantize(Decimal("0.01"), rounding=ROUND_DOWN) > 0
 
 
 @pytest.mark.parametrize(("prices", "payout"), [('["1", "0"]', 1), ('["0", "1"]', 0)])

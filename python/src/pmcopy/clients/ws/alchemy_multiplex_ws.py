@@ -19,9 +19,11 @@ import asyncio
 import contextlib
 import logging
 import random
+import time
 from collections import OrderedDict
 from collections.abc import Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 from urllib.parse import urlparse
 
@@ -29,6 +31,7 @@ from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed
 
 from pmcopy.adapters.time.clock import SystemReceiptClock
+from pmcopy.clients.ws.missed_logs import missed_logs
 from pmcopy.clients.ws.onchain_ws import OnchainWsStateListener
 from pmcopy.interfaces.source_time import ReceiptClock
 from pmcopy.services.onchain_detection.alchemy_ws_meter import AlchemyWsMeter
@@ -45,6 +48,9 @@ _MIN_RECONNECT_DELAY = 1.0
 _MAX_RECONNECT_DELAY = 30.0
 _NOTIFICATION_QUEUE_MAXSIZE = 2048
 _RETIRED_SUB_GRACE_CAP = 32
+# A dead connection is only noticed after the keepalive has timed out.
+_UNNOTICED_SECONDS = 60.0
+_CATCH_UP_TRIES = 3
 
 
 class _NoRedirectConnect(connect):
@@ -160,6 +166,10 @@ class AlchemyMultiplexWebSocket:
             maxsize=_NOTIFICATION_QUEUE_MAXSIZE
         )
         self._dropped_notifications = 0
+        # Held while a notification is handled, so live logs wait for the missed ones.
+        self._dispatch_lock = asyncio.Lock()
+        self._missed_since: float | None = None
+        self._failed_catch_ups = 0
 
         self._supervisor_task: asyncio.Task[None] | None = None
         self._debounce_task: asyncio.Task[None] | None = None
@@ -197,11 +207,23 @@ class AlchemyMultiplexWebSocket:
         """Return count of ring-evicted notifications under extreme queue saturation."""
         return self._dropped_notifications
 
-    async def start(self, initial_slots: Mapping[str, SlotSubscription] | None = None) -> None:
-        """Start the singleton WebSocket supervisor without blocking on empty slots."""
+    async def start(
+        self,
+        initial_slots: Mapping[str, SlotSubscription] | None = None,
+        *,
+        missed_seconds: float = 0.0,
+    ) -> None:
+        """Start the singleton WebSocket supervisor without blocking on empty slots.
+
+        Args:
+            initial_slots: Subscriptions to open first.
+            missed_seconds: Time since the last run whose logs should be fetched as well.
+        """
         if self._running:
             return
         self._running = True
+        if missed_seconds > 0:
+            self._missed_since = time.monotonic() - missed_seconds
         self._desired_slots = dict(initial_slots or {})
         if self._desired_slots:
             self._subscribed_event.clear()
@@ -360,6 +382,7 @@ class AlchemyMultiplexWebSocket:
                         self._reconnect_delay = self._reconnect_min_delay
                         self._notify_connected(stream_name)
                         notified_connected = True
+                        await self._catch_up(ws)
 
                         while self._running and self._desired_slots:
                             wake_waiter = asyncio.create_task(self._wake_event.wait())
@@ -398,6 +421,8 @@ class AlchemyMultiplexWebSocket:
                             ConnectionError("Alchemy WebSocket session ended")
                         )
                         if notified_connected:
+                            if self._missed_since is None:
+                                self._missed_since = time.monotonic() - _UNNOTICED_SECONDS
                             self._notify_disconnected(stream_name)
             except asyncio.CancelledError:
                 raise
@@ -446,6 +471,44 @@ class AlchemyMultiplexWebSocket:
                 except asyncio.CancelledError:
                     raise
                 self._reconnect_delay = min(self._reconnect_delay * 2.0, self._reconnect_max_delay)
+
+    async def _catch_up(self, ws: Any) -> None:
+        """Deliver the logs that were mined since the connection was lost.
+
+        The subscriber drops those it already knows.
+        """
+        if self._missed_since is None:
+            return
+        logs_by_filter = [
+            (dict(spec.params[1]), spec.on_message)
+            for _sub_id, _canonical, spec in self._active_subs.values()
+            if len(spec.params) > 1 and spec.params[0] == "logs"
+        ]
+        if logs_by_filter:
+            async with self._dispatch_lock:
+                try:
+                    logs = await missed_logs(
+                        partial(self._rpc_call, ws),
+                        [log_filter for log_filter, _handler in logs_by_filter],
+                        time.monotonic() - self._missed_since,
+                    )
+                except (RuntimeError, TimeoutError, KeyError, ValueError) as exc:
+                    self._failed_catch_ups += 1
+                    if self._failed_catch_ups < _CATCH_UP_TRIES:
+                        raise RuntimeError("missed logs are unavailable") from exc
+                    logger.error(
+                        "leader_trades_missed | reason=missed_logs_unavailable error=%s",
+                        redact_error_detail(exc),
+                    )
+                    logs = []
+                handle = logs_by_filter[0][1]
+                for log in logs:
+                    await self._deliver(
+                        handle, {**log, "_source_receipt": self._receipt_clock.capture()}
+                    )
+                logger.info("missed_logs_delivered | logs=%d", len(logs))
+        self._missed_since = None
+        self._failed_catch_ups = 0
 
     async def _reconcile_on_open_socket(self, ws: Any) -> None:
         async with self._reconcile_lock:
@@ -624,16 +687,17 @@ class AlchemyMultiplexWebSocket:
             )
             if callback is None:
                 continue
-            try:
-                await callback(payload)
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                logger.error(
-                    "alchemy_ws_callback_error | sub_id=%s error=%s",
-                    sub_id,
-                    redact_error_detail(exc),
-                )
+            async with self._dispatch_lock:
+                await self._deliver(callback, payload)
+
+    @staticmethod
+    async def _deliver(callback: MessageCallback, payload: dict[str, Any]) -> None:
+        try:
+            await callback(payload)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.error("alchemy_ws_callback_error | error=%s", redact_error_detail(exc))
 
     def _clear_connection_state(self, err: Exception) -> None:
         self._ws = None
