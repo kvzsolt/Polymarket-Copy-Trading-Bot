@@ -1257,6 +1257,58 @@ impl BotRuntimeEngine {
             ));
         }
 
+        // Supervised live geoblock compliance monitor (fails closed on errors and recovers
+        // safely once the Polymarket geoblock endpoint explicitly confirms `blocked = false`).
+        if self.cfg.trading_mode() == "live" && self.cfg.enforce_geoblock() {
+            let clob = Arc::clone(&self.clob_client);
+            let geo_flag = Arc::clone(&self.geoblocked);
+            let stop_geo = shutdown_rx.clone();
+            worker_handles.push(supervise_worker(
+                "geoblock_monitor",
+                Arc::clone(&self.readiness),
+                Arc::clone(&self.telemetry),
+                stop_geo,
+                move |mut srx| {
+                    let clob = Arc::clone(&clob);
+                    let geo_flag = Arc::clone(&geo_flag);
+                    async move {
+                        loop {
+                            let delay = if geo_flag.load(Ordering::Acquire) {
+                                Duration::from_secs(60)
+                            } else {
+                                Duration::from_secs(300)
+                            };
+                            tokio::select! {
+                                _ = srx.changed() => {
+                                    if *srx.borrow() {
+                                        return Ok(());
+                                    }
+                                }
+                                _ = tokio::time::sleep(delay) => {
+                                    match clob.is_geoblocked().await {
+                                        Ok(false) => {
+                                            geo_flag.store(false, Ordering::Release);
+                                        }
+                                        Ok(true) => {
+                                            tracing::error!("geoblock_check_blocked_live_entries");
+                                            geo_flag.store(true, Ordering::Release);
+                                        }
+                                        Err(err) => {
+                                            tracing::error!(
+                                                error = %err,
+                                                "geoblock_check_unavailable_fail_closed"
+                                            );
+                                            geo_flag.store(true, Ordering::Release);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+            ));
+        }
+
         let _ = self.gateway.as_ref();
         let _ = self.data_client.as_ref();
         let _ = self.gamma_client.as_ref();
