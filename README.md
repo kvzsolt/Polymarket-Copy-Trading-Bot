@@ -80,8 +80,8 @@ starts when the trade reaches the bot and stops when the order is stored, right 
 Measure the two versions in this repository yourself:
 
 ```bash
-cd rust && cargo bench                                  # needs PostgreSQL 16, see rust/README.md
-cd python && python scripts/bench_hotpath.py            # in the installed environment
+(cd rust && cargo bench)                                # needs PostgreSQL 16, see rust/README.md
+(cd python && python scripts/bench_hotpath.py)          # in the installed environment
 ```
 
 </details>
