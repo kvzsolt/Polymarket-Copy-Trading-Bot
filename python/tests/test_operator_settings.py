@@ -12,6 +12,7 @@ from pmcopy.config import loader
 from pmcopy.services.accounts.copier_config import load_runtime_users_from_copiers
 from pmcopy.services.trading.copy_strategy import get_trade_multiplier
 from tests.multicopier.conftest import make_config
+from tests.multicopier.test_copier_exposure_cap import _GOOD_BODY, _write_copiers
 
 WALLET = "0x" + "11" * 20
 
@@ -54,15 +55,11 @@ def test_wallets_of_a_copiers_file_are_read_from_secrets_env(tmp_path, monkeypat
         f"PRIMARY_FUNDER_ADDRESS={WALLET}\nPRIMARY_PRIVATE_KEY=\n", encoding="utf-8"
     )
     (tmp_path / "secrets.env").chmod(0o600)
-    copiers = tmp_path / "copiers.yml"
-    copiers.write_text(
-        "schema_version: 2\ncopiers:\n  - id: primary\n    enabled: true\n    mode: paper\n"
-        "    wallet:\n      funder_address_env: PRIMARY_FUNDER_ADDRESS\n"
-        "      private_key_env: PRIMARY_PRIVATE_KEY\n",
-        encoding="utf-8",
-    )
+    monkeypatch.chdir(tmp_path)
+    body = _GOOD_BODY.replace("ALPHA_FUNDER", "PRIMARY_FUNDER_ADDRESS")
+    copiers = _write_copiers(tmp_path, body)
 
     assert loader._read_secret_overrides((tmp_path / "secrets.env").read_text()) == {}
-    [user] = load_runtime_users_from_copiers(str(copiers), make_config())
+    [user] = load_runtime_users_from_copiers(copiers, make_config())
 
     assert user.wallet.funder_address == WALLET
