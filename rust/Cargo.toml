@@ -1,0 +1,105 @@
+[package]
+name = "pmcopy"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100.1"
+description = "Self-hosted, low-latency Polymarket copy-trading engine"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "pmcopy"
+path = "src/main.rs"
+
+[lib]
+name = "pmcopy_engine"
+path = "src/lib.rs"
+
+[[bench]]
+name = "rust_hotpath_bench"
+harness = false
+
+[dependencies]
+# Async runtime & networking
+tokio = { version = "1.48", features = ["full", "parking_lot"] }
+reqwest = { version = "0.12", default-features = false, features = [
+    "rustls-tls-webpki-roots",
+    "http2",
+    "json",
+    "stream",
+    "gzip",
+    "deflate",
+] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = [
+    "rustls-tls-webpki-roots",
+    "connect",
+    "url",
+] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+axum = { version = "0.8", features = ["ws", "json", "macros"] }
+futures-util = "0.3"
+bytes = { version = "1.10", features = ["serde"] }
+url = { version = "2.5", features = ["serde"] }
+
+# EVM primitives & cryptography
+alloy-primitives = { version = "1.7", features = ["serde"] }
+alloy-sol-types = "1.7"
+k256 = { version = "0.14", features = ["ecdsa", "std", "precomputed-tables"] }
+sha2 = "0.10"
+sha3 = "0.10"
+hmac = "0.12"
+blake2 = "0.10"
+subtle = "2.6"
+base64 = "0.22"
+hex = "0.4"
+zeroize = { version = "1.8", features = ["derive"] }
+
+# Exact financial arithmetic & time
+rust_decimal = { version = "1.39", features = ["serde-with-str", "maths"] }
+num-bigint = "0.4"
+num-traits = "0.2"
+num-integer = "0.1"
+chrono = { version = "0.4", features = ["serde"] }
+chrono-tz = "0.10"
+
+# PostgreSQL for the account, SQLite for the seen trades
+sqlx = { version = "0.9", default-features = false, features = [
+    "runtime-tokio",
+    "tls-rustls-ring-webpki",
+    "postgres",
+    "uuid",
+    "chrono",
+    "rust_decimal",
+    "json",
+    "macros",
+] }
+rusqlite = { version = "0.42", features = ["bundled"] }
+
+# Serialization, compression, concurrency, CLI & observability
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["arbitrary_precision", "preserve_order"] }
+noyalib = "0.0.64"
+dashmap = "6.1"
+parking_lot = "0.12"
+ahash = "0.8"
+lru = "0.19"
+clap = { version = "4.5", features = ["derive", "env"] }
+uuid = { version = "1.18", features = ["v4", "v5", "serde"] }
+thiserror = "2.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+proptest = "1.6"
+tempfile = "3.19"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+debug = "line-tables-only"
+
+[profile.bench]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

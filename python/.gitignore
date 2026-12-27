@@ -1,0 +1,117 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+.env
+secrets.env
+secrets.env.bak-*
+db.env
+db.env.bak-*
+secrets.toml
+*.env.bak
+*.env.bak.*
+*.env.backup
+*.env.backup.*
+/data
+.ai
+.remember
+# Runtime state (created automatically on first run)
+/data/bot_state.db
+/log
+.github
+!.github/workflows/
+!.github/workflows/*.yml
+.claude
+lib/
+.proxyai
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+.qodo
+
+# Virtual Environment
+venv/
+env/
+ENV/
+.venv
+.python-version
+
+# Environment variables
+.env.local
+config/runtime.local.yml
+config/bot.toml
+src/pmcopy/config/runtime.local.yml
+src/pmcopy/config/bot.toml
+src/pmcopy/config/data/
+src/pmcopy/config/logs/
+.kilo
+
+# Generated config-local runtime state
+config/data/
+config/logs/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Logs
+log/
+logs/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Dev & testing
+.logs/stdio-server.log.*
+/logs
+.pytest_cache
+.mypy_cache/
+.coverage
+.coverage.*
+htmlcov/
+.codex
+.ruff_cache
+.aider*
+.firecrawl/
+
+# Local plans, review policies, and AI/PR-agent configs
+bot_audit_export_and_fix_plan.md
+last_phase.md
+docs/refactor-cleanup-review.md
+AGENTS.MD
+AGENTS.md
+CLAUDE.md
+REVIEW.md
+REFACTORING_PLAN.md
+REFACTORING_REVIEW.md
+ARCHITECTURE.md
+CODEX.md
+KILOCODE.md
+.pr_agent.toml
+
+pytest_output.txt
+.serena
+.mimosa/
+.jez/
+
+# Local agent workspaces
+.worktrees/
+.superpowers/
+.zcode/

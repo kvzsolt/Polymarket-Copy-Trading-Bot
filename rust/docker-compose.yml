@@ -1,0 +1,40 @@
+# docker compose up -d postgres     database only, for a bot that runs on the host
+# docker compose up -d --build      database and bot
+#
+# Compose needs POSTGRES_PASSWORD itself: export it, or put it into a file named .env next to this
+# one. The bot in the container builds its database address from it. A bot on the host needs the
+# same password in the DSN of secrets.env.
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: pmcopy
+      POSTGRES_DB: pmcopy
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pmcopy -d pmcopy"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  bot:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file: secrets.env
+    environment:
+      PMCOPY__DATABASE__DSN: postgresql://pmcopy:${POSTGRES_PASSWORD}@postgres:5432/pmcopy
+    volumes:
+      - ./config/traders:/opt/pmcopy/config/traders:ro
+      - bot_data:/opt/pmcopy/data
+
+volumes:
+  postgres_data:
+  bot_data:

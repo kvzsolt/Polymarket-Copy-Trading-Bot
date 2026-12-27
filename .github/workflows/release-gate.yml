@@ -12,6 +12,9 @@ jobs:
   release-gate:
     name: release-gate (py${{ matrix.python-version }})
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: python
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -23,6 +26,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
+          cache-dependency-path: python/requirements.txt
       - name: install
         # Install from the generated lock export (requirements.txt) so the
         # release tier exercises exactly what uv.lock resolves — not a fresh
@@ -37,4 +41,24 @@ jobs:
       - name: pytest (release-gate suite)
         run: pytest -m "release_gate" --maxfail=1 -q
       - name: gate result
-        run: echo "release-gate passed — live trading remains operator-gated per CLAUDE.md"
+        run: echo "release-gate passed — live trading remains operator-gated"
+
+  release-gate-rust:
+    name: release-gate (rust)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: rust
+    env:
+      POSTGRES_BIN: /usr/lib/postgresql/16/bin
+    steps:
+      - uses: actions/checkout@v4
+      - name: install the pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      # No cache and the release profile: exactly what a user builds.
+      - run: cargo test --locked --release
+      - run: cargo build --locked --release
+      - run: target/release/pmcopy config validate
+      - name: gate result
+        run: echo "release-gate passed - live trading remains operator-gated"

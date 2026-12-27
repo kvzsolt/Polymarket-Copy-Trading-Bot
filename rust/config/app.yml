@@ -1,0 +1,12 @@
+# General settings. `pmcopy config explain` lists every setting with its meaning and default.
+#
+# A setting that does not exist stops the start, so a typing error cannot switch a limit off.
+# Secrets (keys, passwords, tokens) are refused here; they belong in secrets.env.
+
+# true stops every order, also stop-losses. For a normal pause use `pmcopy trading pause`.
+kill_switch: false
+
+# /health/ready and /metrics on http://127.0.0.1:9102. They have no login, so keep them local.
+enable_metrics_server: true
+metrics_bind_host: 127.0.0.1
+metrics_port: 9102

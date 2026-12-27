@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "description": "Deterministic Infura Free eth_blockNumber result; hex quantity only.",
+  "provider": "infura",
+  "method": "eth_blockNumber",
+  "rpc_result": "0x10"
+}

@@ -1,4 +1,4 @@
-name: ci
+name: python
 
 on:
   push:
@@ -8,6 +8,15 @@ on:
 
 permissions:
   contents: read
+
+# A new push makes the running checks of the old one pointless; main always finishes.
+concurrency:
+  group: python-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+defaults:
+  run:
+    working-directory: python
 
 jobs:
   unit:
@@ -24,6 +33,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
+          cache-dependency-path: python/requirements.txt
       - name: install
         # Install from the generated lock export (requirements.txt) so CI
         # exercises exactly what uv.lock resolves; the editable install adds
@@ -47,6 +57,35 @@ jobs:
       - name: pytest (unit tier)
         run: pytest -m "not integration and not release_gate" --maxfail=5 -q
 
+  database:
+    # The tests start their own PostgreSQL container on the runner.
+    name: database (py${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: python/requirements.txt
+      - name: install
+        # Install from the generated lock export (requirements.txt) so CI
+        # exercises exactly what uv.lock resolves; the editable install adds
+        # the project itself without re-resolving anything, and pip check
+        # blocks on an inconsistent environment.
+        run: |
+          python -m pip install --upgrade pip
+          pip install --no-cache-dir -r requirements.txt
+          pip install --no-cache-dir --no-deps -e .
+          pip check
+      - name: pytest (PostgreSQL tier)
+        run: pytest -m integration --maxfail=5 -q
+
   ccxt-runtime:
     # Mandatory-runtime integration matrix: the normal editable install pulls
     # CCXT from [project].dependencies. Keep the focused suite explicit so the
@@ -65,6 +104,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
+          cache-dependency-path: python/requirements.txt
       - name: install
         # Install from the generated lock export (requirements.txt) so CI
         # exercises exactly what uv.lock resolves; the editable install adds
@@ -106,6 +146,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
+          cache-dependency-path: python/requirements.txt
       - name: install
         # Install from the generated lock export (requirements.txt) so CI
         # exercises exactly what uv.lock resolves; the editable install adds
@@ -133,6 +174,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
+          cache-dependency-path: python/requirements.txt
       - name: install
         # Install from the generated lock export (requirements.txt) so CI
         # exercises exactly what uv.lock resolves; the editable install adds

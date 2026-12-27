@@ -1,0 +1,84 @@
+name: rust
+
+on:
+  push:
+    branches: ["main", "develop", "develop-fix", "live-trading", "full-rework", "issue-*", "feat/*"]
+  pull_request:
+    branches: ["main", "develop", "develop-fix", "live-trading", "full-rework"]
+
+permissions:
+  contents: read
+
+# A new push makes the running checks of the old one pointless; main always finishes.
+concurrency:
+  group: rust-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+defaults:
+  run:
+    working-directory: rust
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: install the pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            rust/target
+          key: rust-lint-${{ hashFiles('rust/Cargo.lock', 'rust/rust-toolchain.toml') }}
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      # Installed on the runner. The tests start their own server with it.
+      POSTGRES_BIN: /usr/lib/postgresql/16/bin
+    steps:
+      - uses: actions/checkout@v4
+      - name: install the pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            rust/target
+          key: rust-test-${{ hashFiles('rust/Cargo.lock', 'rust/rust-toolchain.toml') }}
+      - run: cargo test --locked
+
+  docker-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: docker compose config
+        run: |
+          install -m 600 secrets.env.example secrets.env
+          POSTGRES_PASSWORD=ci-only docker compose config --quiet
+      - run: docker build -t pmcopy-rust:ci .
+      - name: the image runs without a network
+        run: |
+          docker run --rm --network none pmcopy-rust:ci pmcopy --help
+          docker run --rm --network none pmcopy-rust:ci pmcopy config validate
+      - name: start database and bot in paper mode
+        run: |
+          export POSTGRES_PASSWORD=ci-only
+          cp config/traders/trader.yml.example config/traders/ci.yml
+          sed -i 's/0x0\{40\}/0x0000000000000000000000000000000000000002/' config/traders/ci.yml
+          echo 'PMCOPY__WALLET__FUNDER_ADDRESS=0x0000000000000000000000000000000000000001' >> secrets.env
+          docker compose up -d --build --wait --wait-timeout 180
+          docker compose exec -T bot pmcopy tasks list
+          docker compose exec -T bot pmcopy trading status
+      - name: logs and cleanup
+        if: always()
+        run: |
+          export POSTGRES_PASSWORD=ci-only
+          docker compose logs --no-color --tail 60
+          docker compose down --volumes

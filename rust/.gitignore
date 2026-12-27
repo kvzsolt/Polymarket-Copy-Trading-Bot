@@ -1,0 +1,10 @@
+/target
+/data
+*.log
+
+# Filled secrets and your own traders stay out of the repository.
+*.env
+!secrets.env.example
+*.pem
+*.key
+/config/traders/*.yml

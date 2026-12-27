@@ -1,0 +1,22 @@
+# Findings the scanner reports for Cargo.lock that need no change. Remove an entry once a
+# maintained replacement is in use.
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0543"
+reason = "chrono: announced as unmaintained, no known flaw. sqlx needs it for timestamps."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0555"
+reason = "chrono-tz: announced as unmaintained, no known flaw. Goes together with chrono."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2024-0388"
+reason = "derivative: unmaintained, in Cargo.lock only as an optional dependency, not compiled."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2024-0436"
+reason = "paste: unmaintained, used by alloy only while compiling."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0387"
+reason = "crypto-bigint 0.5: optional dependency of alloy, not compiled. Signing uses the fixed 0.7."
