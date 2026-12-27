@@ -308,6 +308,47 @@ async def test_a_resolved_market_is_paid_out(gamma, prices: str, payout: int) ->
         assert await account.handle.bundle.risk_lots.list_open("account-a") == ()
 
 
+@pytest.mark.parametrize("open_part", ["order", "reservation"])
+async def test_a_market_is_paid_out_after_its_last_order(gamma, open_part: str) -> None:
+    """A payout closes the lots, so an exit that is still to be booked would find none."""
+
+    async with paper_account() as account:
+        async with account.running():
+            await follow_leader(account)
+            await account.leader("BUY", "20")
+        gamma.append(
+            {
+                "conditionId": MARKET,
+                "closed": True,
+                "clobTokenIds": f'["{TOKEN}", "654321"]',
+                "outcomePrices": '["1", "0"]',
+                "umaResolutionStatus": "resolved",
+            }
+        )
+        begin, end = {
+            "order": (
+                """INSERT INTO orders (idempotency_key, user_id, order_id, status, request_json)
+                   VALUES ('open', 'account-a', 'open', 'submitted_unconfirmed',
+                           jsonb_build_object('token_id', $1::text, 'side', 'SELL'))""",
+                "UPDATE orders SET status = 'cancelled' WHERE idempotency_key = 'open' OR $1 = ''",
+            ),
+            "reservation": (
+                """INSERT INTO order_reservations (id, user_id, order_intent_key, condition_id,
+                       token_id, side, reason, reserved_usdc, reserved_size, status, created_at,
+                       updated_at, expires_at)
+                   VALUES ('open', 'account-a', 'open', 'condition-a', $1, 'SELL', 'test', '0', '5',
+                           'active', 0, 0, 9999999999)""",
+                "UPDATE order_reservations SET status = 'released' WHERE id = 'open' OR $1 = ''",
+            ),
+        }[open_part]
+        await account.pool.execute(begin, TOKEN)
+        assert await account.state.paper_account.settle_resolved() == 0
+        assert await account.shares() > 0
+        await account.pool.execute(end, TOKEN)
+        assert await account.state.paper_account.settle_resolved() == 1
+        assert await account.shares() == 0
+
+
 async def test_one_database_is_for_one_mode() -> None:
     identity = CopierAccountId("account-a")
     async with paper_account() as account:

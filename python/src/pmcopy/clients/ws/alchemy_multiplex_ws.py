@@ -378,11 +378,14 @@ class AlchemyMultiplexWebSocket:
                     )
                     try:
                         self._wake_event.clear()
-                        await self._reconcile_on_open_socket(ws)
-                        self._reconnect_delay = self._reconnect_min_delay
-                        self._notify_connected(stream_name)
-                        notified_connected = True
-                        await self._catch_up(ws)
+                        # A subscription delivers as soon as it is made. Its trades wait until the
+                        # missed ones are through, or an exit would overtake the buy before it.
+                        async with self._dispatch_lock:
+                            await self._reconcile_on_open_socket(ws)
+                            self._reconnect_delay = self._reconnect_min_delay
+                            self._notify_connected(stream_name)
+                            notified_connected = True
+                            await self._catch_up(ws)
 
                         while self._running and self._desired_slots:
                             wake_waiter = asyncio.create_task(self._wake_event.wait())
@@ -477,7 +480,7 @@ class AlchemyMultiplexWebSocket:
     async def _catch_up(self, ws: Any) -> None:
         """Deliver the logs that were mined since the connection was lost.
 
-        The subscriber drops those it already knows.
+        The caller holds back the live ones. The subscriber drops those it already knows.
         """
         if self._missed_since is None:
             return
@@ -487,28 +490,27 @@ class AlchemyMultiplexWebSocket:
             if len(spec.params) > 1 and spec.params[0] == "logs"
         ]
         if logs_by_filter:
-            async with self._dispatch_lock:
-                try:
-                    logs = await missed_logs(
-                        partial(self._rpc_call, ws),
-                        [log_filter for log_filter, _handler in logs_by_filter],
-                        time.monotonic() - self._missed_since,
-                    )
-                except (RuntimeError, TimeoutError, KeyError, ValueError) as exc:
-                    self._failed_catch_ups += 1
-                    if self._failed_catch_ups < _CATCH_UP_TRIES:
-                        raise RuntimeError("missed logs are unavailable") from exc
-                    logger.error(
-                        "leader_trades_missed | reason=missed_logs_unavailable error=%s",
-                        redact_error_detail(exc),
-                    )
-                    logs = []
-                handle = logs_by_filter[0][1]
-                for log in logs:
-                    await self._deliver(
-                        handle, {**log, "_source_receipt": self._receipt_clock.capture()}
-                    )
-                logger.info("missed_logs_delivered | logs=%d", len(logs))
+            try:
+                logs = await missed_logs(
+                    partial(self._rpc_call, ws),
+                    [log_filter for log_filter, _handler in logs_by_filter],
+                    time.monotonic() - self._missed_since,
+                )
+            except (RuntimeError, TimeoutError, KeyError, ValueError) as exc:
+                self._failed_catch_ups += 1
+                if self._failed_catch_ups < _CATCH_UP_TRIES:
+                    raise RuntimeError("missed logs are unavailable") from exc
+                logger.error(
+                    "leader_trades_missed | reason=missed_logs_unavailable error=%s",
+                    redact_error_detail(exc),
+                )
+                logs = []
+            handle = logs_by_filter[0][1]
+            for log in logs:
+                await self._deliver(
+                    handle, {**log, "_source_receipt": self._receipt_clock.capture()}
+                )
+            logger.info("missed_logs_delivered | logs=%d", len(logs))
         self._missed_since = None
         self._failed_catch_ups = 0
 

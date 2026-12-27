@@ -133,6 +133,44 @@ async def test_trades_since_the_last_run_are_looked_up_at_the_start() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_live_trade_during_the_subscription_waits_for_the_missed_ones() -> None:
+    """The first of two subscriptions already delivers while the second one is being made."""
+
+    class SlowSecondSubscription(LoggingWs):
+        async def send(self, data: str | bytes) -> None:
+            second = json.loads(data)["method"] == "eth_subscribe" and self._next_sub_num == 1
+            if second:
+                await self.push_subscription_event("0xsub1", mined(1001, 0))
+                await asyncio.sleep(0.05)
+            await super().send(data)
+
+    socket = SlowSecondSubscription(Chain(mined(995, 0)))
+    received: list[int] = []
+    both = asyncio.Event()
+
+    async def on_log(log: dict[str, Any]) -> None:
+        received.append(int(log["blockNumber"], 16))
+        if {995, 1001} <= set(received):
+            both.set()
+
+    client = AlchemyMultiplexWebSocket(
+        ws_url="wss://polygon.example/key",
+        connect_factory=lambda _url: _FakeConnectContext(socket, None),
+    )
+    slots = {
+        name: SlotSubscription(["logs", {"topics": [name]}], on_log) for name in ("maker", "taker")
+    }
+    await client.start(slots, missed_seconds=30)
+    try:
+        async with asyncio.timeout(5):
+            await both.wait()
+    finally:
+        await client.stop()
+
+    assert received.index(995) < received.index(1001)
+
+
+@pytest.mark.asyncio
 async def test_a_first_start_asks_for_nothing() -> None:
     chain = Chain(mined(995, 0))
 

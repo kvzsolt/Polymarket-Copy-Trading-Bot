@@ -9,6 +9,7 @@ from decimal import Decimal
 import asyncpg
 
 from pmcopy.storage.postgres.orders_records import _OPEN_ORDER_STATUSES
+from pmcopy.storage.postgres.positions_repo import _ADVISORY_LOCK_SQL, _lock_key
 
 
 class PaperAccountRepo:
@@ -60,10 +61,43 @@ class PaperAccountRepo:
             )
 
     async def settle(self, condition_id: str, token_id: str, payout: Decimal) -> bool:
-        """Turn a held outcome into cash at ``payout`` per share and close its lots."""
+        """Turn a held outcome into cash at ``payout`` per share and close its lots.
+
+        An order in the outcome that is not booked yet comes first; its fill needs the lots. The
+        next call tries again.
+        """
 
         order_id = f"paper-settlement:{token_id}"
         async with self._pool.acquire() as conn, conn.transaction():
+            # The locks of a new sell and of a fill that is being booked.
+            for scope in ("sell_reservation", "position"):
+                await conn.execute(
+                    _ADVISORY_LOCK_SQL,
+                    _lock_key(f"{scope}:{self._user_id}:{condition_id}:{token_id}"),
+                )
+            is_open = await conn.fetchval(
+                """
+                SELECT EXISTS (
+                    SELECT 1 FROM order_reservations
+                    WHERE user_id = $1 AND token_id = $2 AND status = 'active'
+                      AND expires_at > EXTRACT(EPOCH FROM now())
+                ) OR EXISTS (
+                    SELECT 1 FROM orders o
+                    WHERE o.user_id = $1 AND o.request_json->>'token_id' = $2
+                      AND o.status = ANY($3::text[])
+                      AND o.created_at > now() - interval '15 minutes'
+                      AND NOT EXISTS (
+                          SELECT 1 FROM fills f
+                          WHERE f.user_id = o.user_id AND f.order_id = o.order_id
+                      )
+                )
+                """,
+                self._user_id,
+                token_id,
+                list(_OPEN_ORDER_STATUSES),
+            )
+            if is_open:
+                return False
             held = await conn.fetchrow(
                 """
                 DELETE FROM positions
