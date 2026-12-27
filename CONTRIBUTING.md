@@ -64,11 +64,19 @@ pip install ruff
 ruff check .
 python -m pytest -m "not integration and not release_gate" -q
 python -m pytest -m release_gate -q
-python -m pytest -m integration -q                # needs Docker
+
+docker pull postgres:16-alpine                    # the tests do not download it themselves
+python -m pytest -m integration -q
 ```
 
-After a change to the dependencies in `pyproject.toml`, update `uv.lock` with `uv lock` and run
-`python scripts/generate_requirements.py`.
+After a change to the dependencies in `pyproject.toml`, update the lock file and the requirements. The
+checks compare them byte by byte, so use their version of `uv`:
+
+```bash
+pip install uv==0.11.31
+uv lock
+python scripts/generate_requirements.py
+```
 
 ## Rules for the code
 
