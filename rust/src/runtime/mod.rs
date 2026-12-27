@@ -2137,8 +2137,20 @@ async fn evaluate_and_execute_for_task(
     sizing_req.side = side_str.to_owned();
     sizing_req.decision_at = Some(now);
     if task.sizing.mode == TaskSizingMode::PortfolioWeighted {
-        // The weight of the leader is a target, so only what is missing is bought.
-        sizing_req.follower_market_exposure = spending.market_held_usdc;
+        // The weight of the leader is a target at current prices, so only what is missing to it
+        // is bought. Without a price the shares count at cost.
+        let holdings =
+            PositionLedger::task_holdings(&ctx.pool, &follower_user, &task.task_id, &resolved_cid)
+                .await?;
+        sizing_req.follower_market_exposure = holdings
+            .outcomes
+            .iter()
+            .map(|(token_id, shares, cost)| {
+                let price = ctx.market_service.current_price(token_id);
+                price.map_or(*cost, |price| *shares * price)
+            })
+            .sum::<Decimal>()
+            + holdings.open_buys_usdc;
     }
     if let Some(leader_bal) = enriched.leader_pusd_balance {
         sizing_req.leader_pusd_balance = Some(leader_bal);

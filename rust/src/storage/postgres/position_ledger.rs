@@ -40,13 +40,19 @@ pub struct TaskSpending {
     /// Within the last 24 hours.
     pub daily_usdc: Decimal,
     pub market_usdc: Decimal,
-    /// What the task holds in the market now, at cost.
-    pub market_held_usdc: Decimal,
     pub entered_market: bool,
     /// Any task of the account entered the market, or the wallet holds a position in it.
     pub account_in_market: bool,
     pub last_entry_at: Option<DateTime<Utc>>,
     pub last_market_entry_at: Option<DateTime<Utc>>,
+}
+
+/// What a task holds in one market.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TaskHoldings {
+    /// Token, shares and what they cost.
+    pub outcomes: Vec<(String, Decimal, Decimal)>,
+    pub open_buys_usdc: Decimal,
 }
 
 /// Add `realized_usdc` to the profit and loss of today and to the fill it comes from.
@@ -332,6 +338,45 @@ impl PositionLedger {
         decimal(&row, "shares")
     }
 
+    /// What `task_id` holds in a market: shares and cost per outcome, and the money in open buys.
+    pub async fn task_holdings(
+        pool: &PgPool,
+        user_id: &str,
+        task_id: &str,
+        condition_id: &str,
+    ) -> BotResult<TaskHoldings> {
+        let rows = sqlx::query(
+            "SELECT outcome_id, ROUND(SUM(remaining_shares), 12)::text AS shares,
+                    ROUND(SUM(remaining_shares * entry_price), 12)::text AS cost
+             FROM copy_task_risk_lots
+             WHERE follower_account = $1 AND task_id = $2 AND market_id = $3 AND status = 'open'
+             GROUP BY outcome_id
+             UNION ALL
+             SELECT NULL, '0', ROUND(COALESCE(SUM(reserved_usdc::numeric), 0), 12)::text
+             FROM order_reservations
+             WHERE user_id = $1 AND metadata_json->>'task_id' = $2 AND condition_id = $3
+               AND side = 'BUY' AND status = 'active'",
+        )
+        .bind(user_id)
+        .bind(task_id)
+        .bind(condition_id)
+        .fetch_all(pool)
+        .await
+        .map_err(storage("read holdings of a task"))?;
+        let mut holdings = TaskHoldings::default();
+        for row in rows {
+            let cost = decimal(&row, "cost")?;
+            match row.get::<Option<String>, _>("outcome_id") {
+                Some(token_id) => {
+                    let shares = decimal(&row, "shares")?;
+                    holdings.outcomes.push((token_id, shares, cost));
+                }
+                None => holdings.open_buys_usdc = cost,
+            }
+        }
+        Ok(holdings)
+    }
+
     /// What `task_id` spent in total, in the last 24 hours and in one market.
     pub async fn task_spending(
         pool: &PgPool,
@@ -342,13 +387,12 @@ impl PositionLedger {
     ) -> BotResult<TaskSpending> {
         let row = sqlx::query(
             "WITH buys AS (
-                 SELECT task_id, market_id, original_shares * entry_price AS usdc,
-                        remaining_shares * entry_price AS held, opened_at AS at
+                 SELECT task_id, market_id, original_shares * entry_price AS usdc, opened_at AS at
                  FROM copy_task_risk_lots
                  WHERE follower_account = $1
                  UNION ALL
                  SELECT metadata_json->>'task_id', condition_id, reserved_usdc::numeric,
-                        reserved_usdc::numeric, to_timestamp(created_at)
+                        to_timestamp(created_at)
                  FROM order_reservations
                  WHERE user_id = $1 AND side = 'BUY' AND status = 'active'
              )
@@ -356,7 +400,6 @@ impl PositionLedger {
                  ROUND(COALESCE(SUM(usdc) FILTER (WHERE task_id = $2), 0), 12)::text AS total,
                  ROUND(COALESCE(SUM(usdc) FILTER (WHERE task_id = $2 AND at >= $4), 0), 12)::text AS daily,
                  ROUND(COALESCE(SUM(usdc) FILTER (WHERE task_id = $2 AND market_id = $3), 0), 12)::text AS market,
-                 ROUND(COALESCE(SUM(held) FILTER (WHERE task_id = $2 AND market_id = $3), 0), 12)::text AS market_held,
                  COALESCE(BOOL_OR(task_id = $2 AND market_id = $3), false) AS entered_market,
                  COALESCE(BOOL_OR(market_id = $3), false) OR EXISTS (
                      SELECT 1 FROM positions
@@ -378,7 +421,6 @@ impl PositionLedger {
             total_usdc: decimal(&row, "total")?,
             daily_usdc: decimal(&row, "daily")?,
             market_usdc: decimal(&row, "market")?,
-            market_held_usdc: decimal(&row, "market_held")?,
             entered_market: row.get("entered_market"),
             account_in_market: row.get("account_in_market"),
             last_entry_at: row.get("last_entry_at"),

@@ -1857,7 +1857,8 @@ impl VenueReconciler {
                  r.order_id AS res_order_id,
                  r.venue_order_id AS res_venue_order_id,
                  r.metadata_json AS res_meta,
-                 d.admission_id AS disp_admission_id
+                 d.admission_id AS disp_admission_id,
+                 (o.status = ANY($2)) AS is_final
              FROM orders o
              LEFT JOIN order_reservations r
                  ON r.user_id = o.user_id
@@ -1870,16 +1871,17 @@ impl VenueReconciler {
                  ON d.intent_key = o.idempotency_key
                  OR (r.id IS NOT NULL AND d.reservation_id = r.id)
              WHERE o.user_id = $1
-               AND o.status NOT IN (
-                   'filled', 'filled_reconciled', 'trade_confirmed', 'confirmed',
-                   'cancelled', 'canceled', 'expired', 'rejected',
-                   'confirmed_absent', 'auto_released_ambiguous',
-                   'terminal_failed', 'submission_failed'
+               AND (
+                   NOT o.status = ANY($2)
+                   -- The bot stopped after the last fill and before the money was released.
+                   OR ((r.status = 'active' OR d.resolution = 'unresolved')
+                       AND o.updated_at < now() - interval '10 seconds')
                )
              ORDER BY o.created_at ASC, o.idempotency_key ASC
              LIMIT 200",
         )
         .bind(user_id)
+        .bind(FINAL_ORDER_STATUSES)
         .fetch_all(&*self.pool)
         .await
         .map_err(|e| {
@@ -1976,6 +1978,42 @@ impl VenueReconciler {
                     metadata_json: r.get("res_meta"),
                 }
             });
+
+            if r.get::<bool, _>("is_final") {
+                let released = !dry_run
+                    && self
+                        .release_final_order(
+                            user_id,
+                            &side,
+                            venue_oid_opt.as_deref(),
+                            admission_id,
+                            reservation_opt.as_ref(),
+                            now_epoch,
+                        )
+                        .await?;
+                if released {
+                    reconciled_terminal_count += 1;
+                    let matched: String = r.get("matched_total");
+                    let is_filled =
+                        Decimal::from_str(&matched).is_ok_and(|shares| shares > Decimal::ZERO);
+                    let state = if is_filled {
+                        IntentState::Done
+                    } else {
+                        IntentState::Cancelled
+                    };
+                    let _ = self
+                        .intent_registry
+                        .finalize_by_reconciler(&intent_key, state);
+                }
+                items.push(json!({
+                    "idempotency_key": idem_key,
+                    "order_id": venue_oid_opt,
+                    "mode": "final_order_release",
+                    "dry_run": dry_run,
+                    "released": released,
+                }));
+                continue;
+            }
 
             if let Some(venue_oid) = venue_oid_opt.filter(|s| !s.is_empty()) {
                 if let Some(simulated) = r.get::<Option<Value>, _>("simulated") {
@@ -2162,6 +2200,39 @@ impl VenueReconciler {
             "confirmed_absent_count": confirmed_absent_count,
             "items": items,
         }))
+    }
+
+    /// Give back what an order with a final result still holds. Returns `false` when it has to stay:
+    /// a buy whose fee is unknown may have cost more than its fills say.
+    async fn release_final_order(
+        &self,
+        user_id: &str,
+        side: &str,
+        venue_order_id: Option<&str>,
+        admission_id: Uuid,
+        reservation: Option<&OrderReservationRow>,
+        now_epoch: i64,
+    ) -> BotResult<bool> {
+        if let Some(order_id) = venue_order_id.filter(|id| !id.is_empty() && side == "BUY") {
+            let fills =
+                OrdersAndFillsRepo::get_accounted_order_fills(&self.pool, user_id, order_id)
+                    .await?;
+            if !fills.all_fees_known {
+                return Ok(false);
+            }
+        }
+        AccountOwnershipRepo::resolve_dispatch(
+            &self.pool,
+            admission_id,
+            venue_order_id,
+            "reconciled_terminal",
+        )
+        .await?;
+        if let Some(reservation) = reservation {
+            ReservationsRepo::mark_released(&self.pool, user_id, &reservation.id, now_epoch)
+                .await?;
+        }
+        Ok(true)
     }
 
     async fn build_four_probe_evidence(
@@ -2540,6 +2611,22 @@ enum LostOrderFit {
     NoTime,
     Different,
 }
+
+/// States in which an order gets no more fills.
+const FINAL_ORDER_STATUSES: [&str; 12] = [
+    "filled",
+    "filled_reconciled",
+    "trade_confirmed",
+    "confirmed",
+    "cancelled",
+    "canceled",
+    "expired",
+    "rejected",
+    "confirmed_absent",
+    "auto_released_ambiguous",
+    "terminal_failed",
+    "submission_failed",
+];
 
 /// Where the stored answer to an order keeps what paper mode simulated.
 const SIMULATED: &str = "simulated";

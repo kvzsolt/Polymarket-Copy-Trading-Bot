@@ -2663,6 +2663,7 @@ async fn a_weighted_copy_buys_only_what_is_missing() {
             .replace("mode: fixed", "mode: portfolio_weighted")
             .replace("weighted_multiplier: 1", "weighted_multiplier: 0.16")
             .replace("max_per_market: 10", "max_per_market: 0")
+            .replace("    stop_loss_percent: 40\n", "")
     })
     .await;
     bot.leader(OrderSide::Buy, MARKET, "a1").await;
@@ -2673,6 +2674,40 @@ async fn a_weighted_copy_buys_only_what_is_missing() {
     tokio::time::sleep(Duration::from_secs(1)).await;
     let orders = "SELECT COUNT(*)::text FROM orders";
     assert_eq!(bot.value(orders).await, "1");
+
+    // The shares are worth half as much now, so four dollars are missing.
+    bot.venue.set_bid(MARKET, 25);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    bot.leader(OrderSide::Buy, MARKET, "a3").await;
+    bot.wait_for(orders, "2", "bought again").await;
+    let amount = "SELECT (SUM(size_tokens::numeric * price::numeric) FILTER (WHERE price = '0.26')
+                          BETWEEN 3 AND 4)::text FROM fills";
+    bot.wait_for(amount, "true", "about half").await;
+    bot.engine.shutdown().await.expect("shutdown");
+}
+
+/// The bot stops after the last fill of an order is booked and before its money is released. The
+/// next start releases it, or the market would stay blocked for good.
+#[tokio::test]
+async fn a_finished_order_gives_its_money_back_after_a_restart() {
+    let mut bot = Bot::start("live", |trader| trader).await;
+    bot.leader(OrderSide::Buy, MARKET, "a1").await;
+    bot.wait_for(SHARES, "10.00", "copied").await;
+    let open = "SELECT COUNT(*)::text FROM order_reservations WHERE status = 'active'";
+    bot.wait_for(open, "0", "released").await;
+    bot.engine.shutdown().await.expect("shutdown");
+    for change in [
+        "UPDATE order_reservations SET status = 'active'",
+        "ALTER TABLE orders DISABLE TRIGGER USER",
+        "UPDATE orders SET updated_at = now() - interval '1 minute'",
+        "ALTER TABLE orders ENABLE TRIGGER USER",
+    ] {
+        sqlx::query(change).execute(&bot.pool).await.expect(change);
+    }
+    bot.engine = Bot::run(&bot.config, &bot.pool).await;
+    bot.wait_for(open, "0", "released after the restart").await;
+    bot.leader(OrderSide::Sell, MARKET, "b1").await;
+    bot.wait_for(SHARES, "0.00", "the market is free").await;
     bot.engine.shutdown().await.expect("shutdown");
 }
 

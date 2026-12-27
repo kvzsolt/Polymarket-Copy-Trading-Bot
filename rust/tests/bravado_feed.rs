@@ -708,6 +708,52 @@ async fn a_long_absence_is_skipped_and_the_next_trade_is_seen() {
     assert_eq!(seen.len(), 1);
 }
 
+/// A trade happens between the last look at the logs and the new subscription, and the stream
+/// delivers the next one before the first is read. They have to be copied in their order.
+#[tokio::test]
+async fn a_live_trade_waits_for_the_missed_ones() {
+    async fn session(mut socket: axum::extract::ws::WebSocket) {
+        use axum::extract::ws::Message;
+        while let Some(Ok(Message::Text(text))) = socket.recv().await {
+            let request: Value = serde_json::from_str(&text).expect("request");
+            let id = request["id"].as_u64().expect("id");
+            let confirmed = json!({"jsonrpc": "2.0", "id": id, "result": format!("0x{id}")});
+            let mut frames = vec![confirmed];
+            if id == 1 {
+                frames.push(json!({
+                    "jsonrpc": "2.0",
+                    "method": "eth_subscription",
+                    "params": {"subscription": "0x1", "result": log_of(&later_purchase())},
+                }));
+            }
+            for frame in frames {
+                let text = Message::Text(frame.to_string().into());
+                socket.send(text).await.expect("send");
+            }
+        }
+    }
+    let stream = Router::new().route(
+        "/",
+        get(|upgrade: WebSocketUpgrade| async move { upgrade.on_upgrade(session) }),
+    );
+    let chain = Chain {
+        head: Some(mined_block()),
+        delay: Duration::from_millis(150),
+        logs: || vec![log_of(&fixture("fill_mined"))],
+        ..Chain::holding(4_000)
+    };
+    let config = OnchainDetectionConfig {
+        rpc_ws_url: Some(format!("ws://{}/", listen(stream).await)),
+        ..with_chain(chain.serve().await)
+    };
+    let dir = TempDir::new().expect("dir");
+    let seen = run_for(supervisor(config, &dir), 2, Duration::from_secs(5)).await;
+    let trades: Vec<&str> = seen.iter().map(|trade| trade.tx_hash.as_str()).collect();
+    let missed = fixture("fill_mined")["tx_hash"].clone();
+    let live = later_purchase()["tx_hash"].clone();
+    assert_eq!(json!(trades), json!([missed, live]));
+}
+
 /// Not every node writes the time into its logs. A trade that is caught up after an outage must
 /// not look new, or the age limit for buys would let it through.
 #[tokio::test]

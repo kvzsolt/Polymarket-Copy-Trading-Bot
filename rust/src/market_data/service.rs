@@ -178,6 +178,13 @@ impl MarketDataService {
             .map(|level| level.price)
     }
 
+    /// What one share is worth now: the middle of the book, if the stored one is current.
+    #[must_use]
+    pub fn current_price(&self, token_id: &str) -> Option<Decimal> {
+        self.store
+            .fresh_midpoint_for(token_id, &self.freshness_policy, Instant::now())
+    }
+
     /// Read or hydrate validated `TickSnapshot` (`tick_size`, `min_order_size`, `neg_risk`).
     pub async fn get_or_hydrate_tick(
         &self,

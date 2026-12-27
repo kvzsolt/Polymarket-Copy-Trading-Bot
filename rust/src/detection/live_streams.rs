@@ -77,6 +77,47 @@ type PolygonStream =
 /// log recovery reaches back.
 const UNDELIVERED_LIMIT_MS: i64 = 4 * 60 * 60 * 1_000;
 
+/// Holds back the trades of a new stream until the ones missed before it are through. A leader who
+/// bought during the interruption and sells right after it would otherwise be followed the wrong
+/// way round.
+struct LiveGate {
+    open_subscriptions: u64,
+    subscribed: watch::Sender<bool>,
+    caught_up: watch::Receiver<bool>,
+    held: Vec<Value>,
+}
+
+/// How long the missed trades may hold back the live ones, and the pause between two attempts.
+const LONGEST_CATCH_UP: Duration = Duration::from_secs(15);
+const CATCH_UP_RETRY: Duration = Duration::from_secs(2);
+
+impl LiveGate {
+    /// The held trades go first, so the gate stays closed until they are taken.
+    fn is_open(&self) -> bool {
+        self.held.is_empty() && *self.caught_up.borrow()
+    }
+
+    async fn caught_up(&mut self) {
+        // The sender lives as long as the session.
+        let _ = self.caught_up.wait_for(|&done| done).await;
+    }
+
+    fn confirm_subscription(&mut self) {
+        self.open_subscriptions = self.open_subscriptions.saturating_sub(1);
+        if self.open_subscriptions == 0 {
+            self.subscribed.send_replace(true);
+        }
+    }
+
+    fn lets_through(&mut self, log: &Value) -> bool {
+        let through = self.is_open();
+        if !through {
+            self.held.push(log.clone());
+        }
+        through
+    }
+}
+
 /// Configuration for `OnchainDetectionSupervisor` (`Debug` redacts provider URLs carrying API keys).
 #[derive(Clone)]
 pub struct OnchainDetectionConfig {
@@ -693,31 +734,60 @@ impl OnchainDetectionSupervisor {
         }
 
         // Side by side, because both may wait for the same position.
+        let (subscribed, is_subscribed) = watch::channel(false);
+        let (caught_up, is_caught_up) = watch::channel(false);
+        let gate = LiveGate {
+            open_subscriptions: req_id - 1,
+            subscribed,
+            caught_up: is_caught_up,
+            held: Vec::new(),
+        };
         tokio::select! {
-            ended = self.read_polygon_ws(ws, &watched_set, watched_rx, signal_tx, shutdown_rx) => ended,
-            () = self.keep_caught_up(initial_wallets, signal_tx) => Ok(()),
+            ended = self.read_polygon_ws(ws, gate, &watched_set, watched_rx, signal_tx, shutdown_rx) => ended,
+            () = self.keep_caught_up(initial_wallets, signal_tx, is_subscribed, caught_up) => Ok(()),
         }
     }
 
     /// Read the logs again while a stream is open. The first pass covers the moment between the
     /// last read and the subscription, the later ones everything the stream does not report, and
     /// they move the last seen block forward while no followed trader trades.
+    ///
+    /// `caught_up` is set after the first pass that began with every subscription in place: only
+    /// then no trade is missing between the logs and the stream. It is also set when the logs
+    /// cannot be read, because late copies are better than none.
     async fn keep_caught_up(
         &self,
         wallets: &[EvmAddress],
         signal_tx: &mpsc::Sender<OrderFilledSignal>,
+        mut subscribed: watch::Receiver<bool>,
+        caught_up: watch::Sender<bool>,
     ) {
+        let give_up = Instant::now() + LONGEST_CATCH_UP;
         loop {
-            if let Err(error) = self.catch_up_from_checkpoint(wallets, signal_tx).await {
+            let complete = *subscribed.borrow_and_update();
+            let read = self.catch_up_from_checkpoint(wallets, signal_tx).await;
+            if let Err(error) = &read {
                 tracing::warn!(%error, "polygon_logs_unavailable");
             }
-            tokio::time::sleep(self.config.catch_up_interval).await;
+            if (complete && read.is_ok()) || Instant::now() >= give_up {
+                caught_up.send_replace(true);
+            }
+            let pause = if *caught_up.borrow() {
+                self.config.catch_up_interval
+            } else {
+                self.config.catch_up_interval.min(CATCH_UP_RETRY)
+            };
+            tokio::select! {
+                () = tokio::time::sleep(pause) => {}
+                Ok(()) = subscribed.changed() => {}
+            }
         }
     }
 
     async fn read_polygon_ws(
         &self,
         mut ws: PolygonStream,
+        mut gate: LiveGate,
         watched_set: &AHashSet<EvmAddress>,
         watched_rx: &mut watch::Receiver<Vec<EvmAddress>>,
         signal_tx: &mpsc::Sender<OrderFilledSignal>,
@@ -743,6 +813,13 @@ impl OnchainDetectionSupervisor {
                     }
                     return Ok(());
                 }
+                () = gate.caught_up(), if !gate.is_open() => {
+                    for log in std::mem::take(&mut gate.held) {
+                        if let Some(delivery) = self.admit_log(&log, watched_set, false).await? {
+                            let _ = signal_tx.send(delivery.signal.clone()).await;
+                        }
+                    }
+                }
                 _ = ping_interval.tick() => {
                     if last_frame.elapsed() >= self.config.stream_idle_limit {
                         return Err(BotError::Transport("polygon_ws_idle".into()));
@@ -764,8 +841,12 @@ impl OnchainDetectionSupervisor {
                             if env.get("error").is_some() {
                                 return Err(BotError::Transport("polygon_ws_subscription_refused".into()));
                             }
+                            if env.get("id").is_some() && env.get("result").is_some() {
+                                gate.confirm_subscription();
+                            }
                             if env.get("method").and_then(Value::as_str) == Some("eth_subscription")
                                 && let Some(log_val) = env.pointer("/params/result")
+                                && gate.lets_through(log_val)
                                 && let Some(delivery) = self.admit_log(log_val, watched_set, false).await?
                             {
                                 let _ = signal_tx.send(delivery.signal.clone()).await;
@@ -1873,9 +1954,14 @@ mod tests {
                     let ws_log = sell_log_stream.clone();
                     async move {
                         ws.on_upgrade(move |mut socket| async move {
-                            // Read subscribe frame then push one `eth_subscription` log
-                            let _ = socket.recv().await;
-                            let _ = socket.recv().await;
+                            // Confirm both subscriptions, then push one `eth_subscription` log
+                            for id in 1..=2 {
+                                let _ = socket.recv().await;
+                                let confirmed =
+                                    json!({"jsonrpc": "2.0", "id": id, "result": "0x1"});
+                                let text = confirmed.to_string().into();
+                                let _ = socket.send(AxumWsMsg::Text(text)).await;
+                            }
                             let push = json!({
                                 "jsonrpc": "2.0",
                                 "method": "eth_subscription",
