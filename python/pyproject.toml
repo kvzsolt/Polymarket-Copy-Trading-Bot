@@ -1,6 +1,6 @@
 [project]
 name = "polymarket-copy-trading-bot"
-version = "1.0.1"
+version = "2.0.0"
 description = "Production-hardened Polymarket copy-trading bot with PostgreSQL persistence."
 readme = "README.md"
 requires-python = ">=3.13,<3.14"
