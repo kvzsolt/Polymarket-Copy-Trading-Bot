@@ -83,8 +83,9 @@ jobs:
         run: |
           version=$(target/release/pmcopy --version | cut -d' ' -f2)
           folder="pmcopy-$version-linux-x86_64"
+          grep -q "tar xzf $folder.tar.gz" README.md    # the start guide names this version
           mkdir "$folder"
-          cp -r target/release/pmcopy config migrations docker-compose.yml secrets.env.example README.md ../LICENSE "$folder"
+          cp -r target/release/pmcopy config migrations secrets.env.example README.md ../LICENSE "$folder"
           tar czf "$folder.tar.gz" "$folder"
       - name: the tag names this version
         if: github.event_name == 'release'
