@@ -423,10 +423,7 @@ impl AccountRiskAdmission {
         notional_usdc: Decimal,
         maximum_fee_usdc: Option<Decimal>,
     ) -> AccountAdmissionDecision {
-        if !snap.coverage_complete
-            || (now - snap.observed_at).num_seconds() > self.max_snapshot_age_seconds
-            || now < snap.observed_at
-        {
+        if !snap.coverage_complete || !self.is_current(snap.observed_at, now) {
             return AccountAdmissionDecision {
                 allowed: false,
                 reason_code: "METADATA_UNKNOWN",
@@ -511,6 +508,13 @@ impl AccountRiskAdmission {
         }
     }
 
+    /// Whether evidence is recent. The wallet may be read while an order is being checked, so it can
+    /// be a little newer than the check; more than that is a wrong clock.
+    fn is_current(&self, observed_at: DateTime<Utc>, now: DateTime<Utc>) -> bool {
+        let age = (now - observed_at).num_seconds();
+        age <= self.max_snapshot_age_seconds && age >= -NEWER_EVIDENCE_SECONDS
+    }
+
     #[must_use]
     pub fn admit_sell(
         &self,
@@ -520,10 +524,7 @@ impl AccountRiskAdmission {
         fee_funding_cash: bool,
         maximum_fee_usdc: Option<Decimal>,
     ) -> AccountAdmissionDecision {
-        if !snap.coverage_complete
-            || (now - snap.observed_at).num_seconds() > self.max_snapshot_age_seconds
-            || now < snap.observed_at
-        {
+        if !snap.coverage_complete || !self.is_current(snap.observed_at, now) {
             return AccountAdmissionDecision {
                 allowed: false,
                 reason_code: "METADATA_UNKNOWN",
@@ -693,6 +694,9 @@ impl Default for AccountLossState {
     }
 }
 
+/// How much newer than the decision its evidence may be.
+const NEWER_EVIDENCE_SECONDS: i64 = 30;
+
 /// Transaction-bound gate on new BUY orders (`NewBuyLossAuthority`).
 /// Protective SELLs and reconciliation are NEVER blocked when latched.
 #[derive(Debug, Clone, Copy, Default)]
@@ -713,7 +717,9 @@ impl NewBuyLossAuthority {
         if current.latched {
             return (false, current.clone());
         }
-        if evidence_age_seconds < 0 || evidence_age_seconds > policy.maximum_age_seconds {
+        if evidence_age_seconds < -NEWER_EVIDENCE_SECONDS
+            || evidence_age_seconds > policy.maximum_age_seconds
+        {
             return (false, current.clone());
         }
 

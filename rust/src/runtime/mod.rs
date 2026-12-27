@@ -67,6 +67,7 @@ use crate::market_data::store::MarketStateStore;
 use crate::math::units::{Bytes32, EvmAddress, OrderSide};
 use crate::policy::domain::{
     CopyTask, CopyTaskStatus, SourceTrade, TaskAdmissionContext, TaskDetectionMode, TaskRunMode,
+    TaskSizingMode,
 };
 use crate::policy::runtime::{CopyTaskRuntimeCoordinator, ExecutableQuote};
 use crate::policy::sizing_v5::CopySizingRequest;
@@ -2135,6 +2136,10 @@ async fn evaluate_and_execute_for_task(
         CopySizingRequest::new_buy(leader_hex.clone(), signal.usdc_size, available_usdc);
     sizing_req.side = side_str.to_owned();
     sizing_req.decision_at = Some(now);
+    if task.sizing.mode == TaskSizingMode::PortfolioWeighted {
+        // The weight of the leader is a target, so only what is missing is bought.
+        sizing_req.follower_market_exposure = spending.market_held_usdc;
+    }
     if let Some(leader_bal) = enriched.leader_pusd_balance {
         sizing_req.leader_pusd_balance = Some(leader_bal);
         sizing_req.leader_snapshot_as_of = enriched.leader_snapshot_as_of.or(Some(now));

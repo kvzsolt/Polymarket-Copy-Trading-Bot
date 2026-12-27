@@ -547,6 +547,15 @@ fn protective_exits_lot_reducer_arbitrator_loss_authority_and_trading_permission
         active_sell_reserved_shares: Decimal::from(20),
         loss_authority_allows_buy: Some(true),
     };
+    // The wallet was read while the order was being checked. A clock that is wrong is no evidence.
+    for (newer_by, allowed) in [(1, true), (120, false)] {
+        let snap = AccountAdmissionSnapshot {
+            observed_at: now + chrono::Duration::seconds(newer_by),
+            ..snap.clone()
+        };
+        let decision = adm.admit_buy(&snap, now, Decimal::from(10), Some(Decimal::ONE));
+        assert_eq!(decision.allowed, allowed, "{newer_by} seconds newer");
+    }
     assert_eq!(
         adm.admit_buy(&snap, now, Decimal::from(25), Some(Decimal::ONE))
             .reason_code,

@@ -166,9 +166,12 @@ impl MarketStateStore {
     }
 
     fn ensure_token(&self, token_id: &str) -> Arc<RwLock<TokenMarketState>> {
-        if let Some(existing) = self.states.get(token_id) {
+        // The guard of the map must be gone before the other lock is taken: the eviction below
+        // takes them the other way round.
+        let existing = self.states.get(token_id).map(|cell| Arc::clone(&cell));
+        if let Some(existing) = existing {
             self.lru_order.lock().put(token_id.to_owned(), ());
-            return Arc::clone(&existing);
+            return existing;
         }
         let mut lru = self.lru_order.lock();
         if lru.len() >= self.max_tokens
@@ -286,6 +289,41 @@ impl MarketStateStore {
             last_trade_price,
             source,
             now,
+        );
+    }
+
+    /// Store a book read over REST between `requested_at` and `read_at`, unless a newer one arrived
+    /// meanwhile. The old prices would pass for new ones.
+    #[allow(clippy::too_many_arguments)]
+    pub fn store_rest_book(
+        &self,
+        token_id: &str,
+        condition_id: Option<&str>,
+        bids: BTreeMap<Decimal, Decimal>,
+        asks: BTreeMap<Decimal, Decimal>,
+        tick_size: Decimal,
+        source: MarketDataSource,
+        requested_at: Instant,
+        read_at: Instant,
+    ) {
+        let cell = self.ensure_token(token_id);
+        let mut st = cell.write();
+        let is_newer = st.last_book_at.is_some_and(|at| at >= requested_at);
+        if is_newer && !st.stale && !st.dirty {
+            return;
+        }
+        let tick_size = Some(tick_size);
+        Self::write_book(
+            &mut st,
+            condition_id,
+            bids,
+            asks,
+            None,
+            None,
+            tick_size,
+            None,
+            source,
+            read_at,
         );
     }
 
@@ -938,5 +976,74 @@ mod missing_book_tests {
         assert!(!store.lacks_streamed_book("101"));
         store.fill_missing_book("101", side(40), side(60), Instant::now());
         assert_eq!(best_bid(&store), None);
+    }
+}
+
+#[cfg(test)]
+mod concurrency_tests {
+    use super::*;
+
+    #[test]
+    fn a_rest_book_does_not_replace_a_newer_streamed_one() {
+        let store = MarketStateStore::new(16, None);
+        let level = |cents: i64| BTreeMap::from([(Decimal::new(cents, 2), Decimal::from(100))]);
+        let asked = Instant::now();
+        let later = |ms: u64| asked + Duration::from_millis(ms);
+        let rest = |bid: i64, requested_at: Instant, read_at: Instant| {
+            store.store_rest_book(
+                "1",
+                None,
+                level(bid),
+                level(60),
+                Decimal::new(1, 2),
+                MarketDataSource::RestDegraded,
+                requested_at,
+                read_at,
+            );
+        };
+        let book = || {
+            let cell = store.states.get("1").expect("token");
+            let st = cell.read();
+            (st.best_bid, st.last_book_at)
+        };
+        rest(40, asked, later(100));
+        let expected = (Some(Decimal::new(40, 2)), Some(later(100)));
+        assert_eq!(book(), expected, "as old as it is");
+
+        store.replace_book_snapshot(
+            "1",
+            None,
+            level(50),
+            level(60),
+            None,
+            None,
+            None,
+            None,
+            MarketDataSource::Wss,
+            later(300),
+        );
+        rest(30, later(200), later(400));
+        assert_eq!(book().0, Some(Decimal::new(50, 2)), "the stream was faster");
+        rest(35, later(500), later(600));
+        assert_eq!(book().0, Some(Decimal::new(35, 2)));
+    }
+
+    #[test]
+    fn a_full_cache_does_not_lock_up() {
+        let store = Arc::new(MarketStateStore::new(16, None));
+        let (done, finished) = std::sync::mpsc::channel();
+        for thread in 0..8_u32 {
+            let (store, done) = (Arc::clone(&store), done.clone());
+            std::thread::spawn(move || {
+                for step in 0..60_000_u32 {
+                    store.ensure_token(&(step.wrapping_mul(7 + thread) % 20).to_string());
+                }
+                let _ = done.send(());
+            });
+        }
+        for _ in 0..8 {
+            let end = finished.recv_timeout(Duration::from_secs(20));
+            assert!(end.is_ok(), "the threads wait for each other");
+        }
     }
 }

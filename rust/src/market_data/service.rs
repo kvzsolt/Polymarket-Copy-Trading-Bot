@@ -83,7 +83,9 @@ impl MarketDataService {
             return Err(BotError::Validation("token_id must be non-empty".into()));
         }
 
+        let requested_at = Instant::now();
         let book = self.gateway.get_orderbook(tid).await?;
+        let read_at = Instant::now();
         let effective_cid = condition_id
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -111,7 +113,7 @@ impl MarketDataService {
             source,
             now,
         );
-        self.store.replace_book_snapshot(
+        self.store.store_rest_book(
             tid,
             if effective_cid.is_empty() {
                 None
@@ -120,12 +122,10 @@ impl MarketDataService {
             },
             bids,
             asks,
-            None,
-            None,
-            Some(tick_size),
-            None,
+            tick_size,
             source,
-            now,
+            requested_at,
+            read_at,
         );
 
         self.store

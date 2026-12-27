@@ -1599,6 +1599,19 @@ impl FakeVenue {
                 "secret": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
                 "passphrase": "pp-live",
             }),
+            // Everything the leader owns is in one market.
+            ("GET", "/data-api/v2/positions")
+                if query.get("user").is_some_and(|user| user == LIVE_LEADER) =>
+            {
+                json!({"data": [{
+                    "proxy_wallet": LIVE_LEADER,
+                    "token_id": MARKET,
+                    "condition_id": Self::condition_of(MARKET),
+                    "current_size": "1000",
+                    "current_price": "0.5",
+                    "current_value": "500",
+                }], "pagination": {"has_more": false, "next_cursor": null}})
+            }
             // The wallet holds nothing that the orders of the bot do not explain.
             ("GET", "/data-api/v2/positions") => {
                 json!({"data": [], "pagination": {"has_more": false, "next_cursor": null}})
@@ -2639,6 +2652,28 @@ async fn a_buy_waits_while_open_orders_could_hide_a_withdrawal() {
         bot.wait_for(SHARES, "20.00", ends_with).await;
         bot.engine.shutdown().await.expect("shutdown");
     }
+}
+
+/// The weight of the leader in a market is a target: 16 percent of the 50 dollars that may be
+/// copied. The next buy of the leader changes nothing, because the target is reached.
+#[tokio::test]
+async fn a_weighted_copy_buys_only_what_is_missing() {
+    let bot = Bot::start("live", |trader| {
+        trader
+            .replace("mode: fixed", "mode: portfolio_weighted")
+            .replace("weighted_multiplier: 1", "weighted_multiplier: 0.16")
+            .replace("max_per_market: 10", "max_per_market: 0")
+    })
+    .await;
+    bot.leader(OrderSide::Buy, MARKET, "a1").await;
+    bot.wait_for(SHARES, "16.00", "eight dollars").await;
+    bot.leader(OrderSide::Buy, MARKET, "a2").await;
+    let decisions = "SELECT COUNT(*)::text FROM copy_task_decisions";
+    bot.wait_for(decisions, "2", "decided").await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let orders = "SELECT COUNT(*)::text FROM orders";
+    assert_eq!(bot.value(orders).await, "1");
+    bot.engine.shutdown().await.expect("shutdown");
 }
 
 /// Two traders of the user follow the same leader, as after renaming a trader file. Both copy.

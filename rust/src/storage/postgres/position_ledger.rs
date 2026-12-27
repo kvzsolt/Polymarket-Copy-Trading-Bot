@@ -40,6 +40,8 @@ pub struct TaskSpending {
     /// Within the last 24 hours.
     pub daily_usdc: Decimal,
     pub market_usdc: Decimal,
+    /// What the task holds in the market now, at cost.
+    pub market_held_usdc: Decimal,
     pub entered_market: bool,
     /// Any task of the account entered the market, or the wallet holds a position in it.
     pub account_in_market: bool,
@@ -340,12 +342,13 @@ impl PositionLedger {
     ) -> BotResult<TaskSpending> {
         let row = sqlx::query(
             "WITH buys AS (
-                 SELECT task_id, market_id, original_shares * entry_price AS usdc, opened_at AS at
+                 SELECT task_id, market_id, original_shares * entry_price AS usdc,
+                        remaining_shares * entry_price AS held, opened_at AS at
                  FROM copy_task_risk_lots
                  WHERE follower_account = $1
                  UNION ALL
                  SELECT metadata_json->>'task_id', condition_id, reserved_usdc::numeric,
-                        to_timestamp(created_at)
+                        reserved_usdc::numeric, to_timestamp(created_at)
                  FROM order_reservations
                  WHERE user_id = $1 AND side = 'BUY' AND status = 'active'
              )
@@ -353,6 +356,7 @@ impl PositionLedger {
                  ROUND(COALESCE(SUM(usdc) FILTER (WHERE task_id = $2), 0), 12)::text AS total,
                  ROUND(COALESCE(SUM(usdc) FILTER (WHERE task_id = $2 AND at >= $4), 0), 12)::text AS daily,
                  ROUND(COALESCE(SUM(usdc) FILTER (WHERE task_id = $2 AND market_id = $3), 0), 12)::text AS market,
+                 ROUND(COALESCE(SUM(held) FILTER (WHERE task_id = $2 AND market_id = $3), 0), 12)::text AS market_held,
                  COALESCE(BOOL_OR(task_id = $2 AND market_id = $3), false) AS entered_market,
                  COALESCE(BOOL_OR(market_id = $3), false) OR EXISTS (
                      SELECT 1 FROM positions
@@ -374,6 +378,7 @@ impl PositionLedger {
             total_usdc: decimal(&row, "total")?,
             daily_usdc: decimal(&row, "daily")?,
             market_usdc: decimal(&row, "market")?,
+            market_held_usdc: decimal(&row, "market_held")?,
             entered_market: row.get("entered_market"),
             account_in_market: row.get("account_in_market"),
             last_entry_at: row.get("last_entry_at"),
