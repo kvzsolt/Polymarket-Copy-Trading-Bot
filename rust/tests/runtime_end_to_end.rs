@@ -2250,6 +2250,31 @@ async fn a_stop_loss_sells_the_copy_and_keeps_the_bot_out_of_the_market() {
     }
 }
 
+/// A trader that only monitors sends no orders, not even to protect what it bought before.
+#[tokio::test]
+async fn a_monitoring_trader_does_not_sell_its_open_position() {
+    let bot = Bot::start("live", |trader| trader).await;
+    bot.leader(OrderSide::Buy, MARKET, "a1").await;
+    bot.wait_for(SHARES, "10.00", "copied").await;
+    let change_mode = async |mode: &str| {
+        sqlx::query(
+            "UPDATE copy_tasks
+             SET configuration = jsonb_set(configuration, '{trade,run_mode}', to_jsonb($1::text))",
+        )
+        .bind(mode)
+        .execute(&bot.pool)
+        .await
+        .expect("change the mode");
+    };
+    change_mode("monitor").await;
+    bot.venue.set_bid(MARKET, 20);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(bot.value(SHARES).await, "10.00", "only monitored");
+    change_mode("live").await;
+    bot.wait_for(SHARES, "0.00", "protected again").await;
+    bot.engine.shutdown().await.expect("shutdown");
+}
+
 /// The exchange refuses the first attempts to leave, as with a book that is empty for a moment.
 #[tokio::test]
 async fn a_failed_protective_exit_is_tried_again() {

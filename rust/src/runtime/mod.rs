@@ -1683,11 +1683,9 @@ async fn current_task(
 
 /// Whether this engine acts for `task`: paper and live tasks belong to their own mode.
 fn runs_here(ctx: &CopySignalWorkerContext, task: &CopyTask) -> bool {
-    match task.trade.run_mode {
-        // Monitor tasks record their decision in every mode and never order.
-        TaskRunMode::Monitor => true,
-        mode => ctx.is_live == (mode == TaskRunMode::Live),
-    }
+    let mode = task.trade.run_mode;
+    // Monitor tasks record their decision in every mode and never order.
+    mode == TaskRunMode::Monitor || mode.sends_orders(ctx.is_live)
 }
 
 /// Read the active tasks, however long the database is away.

@@ -101,6 +101,8 @@ task:
 
   # Optional. Without it the task trades in the mode of the bot. `lightning` copies trades that
   # are still pending; it needs a Bravado key and falls back to `standard` without one.
+  # `run_mode: monitor` only records what the bot would do. It sends no orders at all, so the
+  # stop-loss of a position that is already open does not sell either.
   # trade:
   #   schema_version: "1.0.0"
   #   policy_version: "0.3.0"

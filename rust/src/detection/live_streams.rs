@@ -85,11 +85,14 @@ struct LiveGate {
     subscribed: watch::Sender<bool>,
     caught_up: watch::Receiver<bool>,
     held: Vec<Value>,
+    held_bytes: usize,
 }
 
-/// How long the missed trades may hold back the live ones, and the pause between two attempts.
-const LONGEST_CATCH_UP: Duration = Duration::from_secs(15);
+/// Pause between two attempts to catch up while live trades wait for it.
 const CATCH_UP_RETRY: Duration = Duration::from_secs(2);
+/// A log takes about one kilobyte. A node that sends more than this while the gate is closed is
+/// not reporting trades.
+const MAX_HELD_BYTES: usize = 16 * 1_024 * 1_024;
 
 impl LiveGate {
     /// The held trades go first, so the gate stays closed until they are taken.
@@ -109,12 +112,22 @@ impl LiveGate {
         }
     }
 
-    fn lets_through(&mut self, log: &Value) -> bool {
-        let through = self.is_open();
-        if !through {
-            self.held.push(log.clone());
+    /// Whether a log of `bytes` may pass now. If not, it is held.
+    fn lets_through(&mut self, log: &Value, bytes: usize) -> BotResult<bool> {
+        if self.is_open() {
+            return Ok(true);
         }
-        through
+        self.held_bytes += bytes;
+        if self.held_bytes > MAX_HELD_BYTES {
+            return Err(BotError::Transport("polygon_ws_backlog_oversized".into()));
+        }
+        self.held.push(log.clone());
+        Ok(false)
+    }
+
+    fn take_held(&mut self) -> Vec<Value> {
+        self.held_bytes = 0;
+        std::mem::take(&mut self.held)
     }
 }
 
@@ -137,6 +150,8 @@ pub struct OnchainDetectionConfig {
     pub stream_idle_limit: Duration,
     /// How often the logs are read again next to an open stream.
     pub catch_up_interval: Duration,
+    /// How long the trades missed before a new stream may hold back its live ones.
+    pub longest_catch_up: Duration,
     pub initial_backoff: Duration,
     pub max_backoff: Duration,
 }
@@ -157,6 +172,7 @@ impl Default for OnchainDetectionConfig {
             stream_ping_interval: Duration::from_secs(15),
             stream_idle_limit: Duration::from_secs(45),
             catch_up_interval: Duration::from_secs(60),
+            longest_catch_up: Duration::from_secs(15),
             initial_backoff: Duration::from_millis(250),
             max_backoff: Duration::from_secs(30),
         }
@@ -741,10 +757,18 @@ impl OnchainDetectionSupervisor {
             subscribed,
             caught_up: is_caught_up,
             held: Vec::new(),
+            held_bytes: 0,
+        };
+        // Late copies are better than none, so a slow node cannot hold back the live trades.
+        let give_up = async {
+            tokio::time::sleep(self.config.longest_catch_up).await;
+            caught_up.send_replace(true);
+            std::future::pending().await
         };
         tokio::select! {
             ended = self.read_polygon_ws(ws, gate, &watched_set, watched_rx, signal_tx, shutdown_rx) => ended,
-            () = self.keep_caught_up(initial_wallets, signal_tx, is_subscribed, caught_up) => Ok(()),
+            () = self.keep_caught_up(initial_wallets, signal_tx, is_subscribed, &caught_up) => Ok(()),
+            () = give_up => Ok(()),
         }
     }
 
@@ -753,23 +777,21 @@ impl OnchainDetectionSupervisor {
     /// they move the last seen block forward while no followed trader trades.
     ///
     /// `caught_up` is set after the first pass that began with every subscription in place: only
-    /// then no trade is missing between the logs and the stream. It is also set when the logs
-    /// cannot be read, because late copies are better than none.
+    /// then no trade is missing between the logs and the stream.
     async fn keep_caught_up(
         &self,
         wallets: &[EvmAddress],
         signal_tx: &mpsc::Sender<OrderFilledSignal>,
         mut subscribed: watch::Receiver<bool>,
-        caught_up: watch::Sender<bool>,
+        caught_up: &watch::Sender<bool>,
     ) {
-        let give_up = Instant::now() + LONGEST_CATCH_UP;
         loop {
             let complete = *subscribed.borrow_and_update();
             let read = self.catch_up_from_checkpoint(wallets, signal_tx).await;
             if let Err(error) = &read {
                 tracing::warn!(%error, "polygon_logs_unavailable");
             }
-            if (complete && read.is_ok()) || Instant::now() >= give_up {
+            if complete && read.is_ok() {
                 caught_up.send_replace(true);
             }
             let pause = if *caught_up.borrow() {
@@ -814,7 +836,7 @@ impl OnchainDetectionSupervisor {
                     return Ok(());
                 }
                 () = gate.caught_up(), if !gate.is_open() => {
-                    for log in std::mem::take(&mut gate.held) {
+                    for log in gate.take_held() {
                         if let Some(delivery) = self.admit_log(&log, watched_set, false).await? {
                             let _ = signal_tx.send(delivery.signal.clone()).await;
                         }
@@ -846,7 +868,7 @@ impl OnchainDetectionSupervisor {
                             }
                             if env.get("method").and_then(Value::as_str) == Some("eth_subscription")
                                 && let Some(log_val) = env.pointer("/params/result")
-                                && gate.lets_through(log_val)
+                                && gate.lets_through(log_val, text.len())?
                                 && let Some(delivery) = self.admit_log(log_val, watched_set, false).await?
                             {
                                 let _ = signal_tx.send(delivery.signal.clone()).await;
@@ -1885,6 +1907,27 @@ mod tests {
             .unwrap();
         assert_eq!(rolled, Some(500));
         assert_eq!(sqlite.corrections_count().unwrap(), 1);
+    }
+
+    #[test]
+    fn a_closed_gate_does_not_hold_any_amount() {
+        let (subscribed, _) = watch::channel(false);
+        let (caught_up, is_caught_up) = watch::channel(false);
+        let mut gate = LiveGate {
+            open_subscriptions: 1,
+            subscribed,
+            caught_up: is_caught_up,
+            held: Vec::new(),
+            held_bytes: 0,
+        };
+        let log = json!({});
+        let half = MAX_HELD_BYTES / 2;
+        assert!(!gate.lets_through(&log, half).unwrap());
+        assert!(!gate.lets_through(&log, half).unwrap());
+        assert!(gate.lets_through(&log, 1).is_err());
+        caught_up.send_replace(true);
+        assert_eq!(gate.take_held().len(), 2);
+        assert!(gate.lets_through(&log, half).unwrap());
     }
 
     #[tokio::test]

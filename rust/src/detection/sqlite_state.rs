@@ -59,6 +59,31 @@ fn commit(tx: Transaction<'_>) -> Result<(), BotError> {
     tx.commit().map_err(storage("sqlite_commit_failed"))
 }
 
+/// Blocks before the last one read that stay in the journal, about five hours. The logs are only
+/// read again from shortly before that block, so nothing older can come back.
+const JOURNALED_BLOCKS: i64 = 10_000;
+
+/// Drop fills that no source can report again. A signal that is still on its way keeps its fill.
+fn forget_old_actions(tx: &Transaction<'_>) -> Result<(), BotError> {
+    let failed = storage("sqlite_prune_journal_failed");
+    tx.execute(
+        "DELETE FROM native_inclusions
+         WHERE block_number < ?1 + COALESCE(
+                   (SELECT MAX(block_number) FROM block_checkpoints),
+                   (SELECT MAX(block_number) FROM native_inclusions))
+           AND action_id NOT IN (SELECT action_id FROM undelivered_signals)",
+        params![-JOURNALED_BLOCKS],
+    )
+    .map_err(&failed)?;
+    tx.execute(
+        "DELETE FROM native_actions
+         WHERE action_id NOT IN (SELECT action_id FROM native_inclusions)",
+        [],
+    )
+    .map_err(&failed)?;
+    Ok(())
+}
+
 fn observe_in(
     tx: &Transaction<'_>,
     max_inclusions: usize,
@@ -83,9 +108,7 @@ fn observe_in(
             .query_row("SELECT COUNT(*) FROM native_inclusions", [], |r| r.get(0))
             .map_err(|e| BotError::Storage(format!("sqlite_count_failed: {e}")))?;
         if total as usize >= max_inclusions {
-            return Err(BotError::Storage(
-                "native_inclusions_capacity_exceeded".to_owned(),
-            ));
+            forget_old_actions(tx)?;
         }
         tx.execute(
             "INSERT INTO native_actions (action_id, fingerprint, tx_hash) VALUES (?1, ?2, ?3)",
@@ -255,6 +278,7 @@ pub struct SqliteDetectionState {
 }
 
 impl SqliteDetectionState {
+    /// Open the journal. With more than `max_inclusions` entries the old ones are dropped.
     pub fn open(path: &Path, max_inclusions: usize) -> Result<Self, BotError> {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -341,6 +365,7 @@ impl SqliteDetectionState {
             CREATE INDEX IF NOT EXISTS idx_native_inc_action ON native_inclusions(action_id);
             CREATE INDEX IF NOT EXISTS idx_native_inc_tx ON native_inclusions(tx_hash);
             CREATE INDEX IF NOT EXISTS idx_native_inc_block ON native_inclusions(block_hash);
+            CREATE INDEX IF NOT EXISTS idx_native_inc_number ON native_inclusions(block_number);
             ",
         )
         .map_err(|e| BotError::Storage(format!("sqlite_schema_init_failed: {e}")))?;
@@ -843,6 +868,54 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+
+    /// The bot has run for months. The journal must neither fill up nor forget what may still come
+    /// back: recent fills and signals that were not copied yet.
+    #[test]
+    fn a_full_journal_drops_only_what_cannot_come_back() {
+        let dir = TempDir::new().expect("dir");
+        let mut state =
+            SqliteDetectionState::open(&dir.path().join("journal.sqlite3"), 1_024).expect("open");
+        let see = |state: &mut SqliteDetectionState, action_id: &str, block_number: u64| {
+            state
+                .observe(MinedActionObservation {
+                    action_id,
+                    fingerprint: action_id,
+                    tx_hash: action_id,
+                    block_number,
+                    block_hash: "0xb",
+                    removed: false,
+                    recovered: false,
+                })
+                .expect("observe")
+        };
+        for number in 0..1_022 {
+            see(&mut state, &format!("old-{number}"), 100 + number);
+        }
+        see(&mut state, "undelivered", 100);
+        state
+            .conn
+            .execute(
+                "INSERT INTO undelivered_signals VALUES ('undelivered', '{}', 0)",
+                [],
+            )
+            .expect("queue");
+        see(&mut state, "recent", 999_000);
+        state
+            .advance_checkpoint("logs", 1_000_000, "", 0)
+            .expect("last block read");
+
+        let next = see(&mut state, "next", 1_000_001);
+        assert_eq!(next, ObservationDisposition::New);
+        let left: Vec<String> = ["old-0", "old-1021", "undelivered", "recent", "next"]
+            .into_iter()
+            .filter(|id| state.is_journaled(id).expect("journal"))
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(left, ["undelivered", "recent", "next"]);
+        let again = see(&mut state, "recent", 999_000);
+        assert_eq!(again, ObservationDisposition::Duplicate);
+    }
 
     #[test]
     fn opens_and_migrates_legacy_python_native_detection_sqlite() {

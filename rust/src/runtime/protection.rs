@@ -129,9 +129,21 @@ impl ExitMonitor {
             let Some(Some(task)) = tasks.get(&lot.task_id) else {
                 continue;
             };
+            if !task.protective_risk.requires_monitoring() {
+                continue;
+            }
+            if !task.trade.run_mode.sends_orders(self.is_live) {
+                if self.is_first_report(&lot.lot_id) {
+                    tracing::warn!(
+                        task_id = %task.task_id, lot_id = %lot.lot_id,
+                        run_mode = task.trade.run_mode.as_str(),
+                        "position without protection: its trader sends no orders in this mode"
+                    );
+                }
+                continue;
+            }
             // One order at a time: the result of the last one decides what is left to sell.
-            if task.protective_risk.requires_monitoring() && !row.get::<bool, _>("has_pending_exit")
-            {
+            if !row.get::<bool, _>("has_pending_exit") {
                 watched.push((lot, task.clone(), row.get::<String, _>("follower_account")));
             }
         }
@@ -257,18 +269,14 @@ impl ExitMonitor {
             .get_tick(&lot.outcome_id)
             .map_or(Decimal::ZERO, |tick| tick.min_order_size);
         if lot.remaining_shares < smallest {
-            // Reported once. The rest ends with the market.
-            self.failures.entry(lot.lot_id.clone()).or_insert_with(|| {
+            // The rest ends with the market.
+            if self.is_first_report(&lot.lot_id) {
                 tracing::warn!(
                     task_id = %task.task_id, lot_id = %lot.lot_id,
                     shares = %lot.remaining_shares.normalize(), %smallest,
                     "protective exit: the rest is too small for an order and stays"
                 );
-                FailedExit {
-                    attempts: 0,
-                    next: now,
-                }
-            });
+            }
             return;
         }
         if self
@@ -300,6 +308,19 @@ impl ExitMonitor {
             }
             Err(error) => self.report_failure(&lot, &decision, &error.to_string()),
         }
+    }
+
+    /// Whether nothing was reported about the lot yet.
+    fn is_first_report(&mut self, lot_id: &str) -> bool {
+        let is_first = !self.failures.contains_key(lot_id);
+        if is_first {
+            let reported = FailedExit {
+                attempts: 0,
+                next: Instant::now(),
+            };
+            self.failures.insert(lot_id.to_owned(), reported);
+        }
+        is_first
     }
 
     fn report_failure(

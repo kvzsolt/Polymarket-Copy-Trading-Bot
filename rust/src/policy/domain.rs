@@ -70,6 +70,17 @@ pub enum TaskRunMode {
 }
 
 impl TaskRunMode {
+    /// Whether a task of this mode sends orders in an engine that is live or not. Monitoring never
+    /// does.
+    #[must_use]
+    pub const fn sends_orders(self, engine_is_live: bool) -> bool {
+        match self {
+            Self::Monitor => false,
+            Self::Paper => !engine_is_live,
+            Self::Live => engine_is_live,
+        }
+    }
+
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
