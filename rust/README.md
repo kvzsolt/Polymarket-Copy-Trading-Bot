@@ -5,7 +5,7 @@ PostgreSQL, your own key. It talks to Polymarket directly, without an SDK.
 
 It starts in **paper** mode: real leader trades and real order books, simulated fills, no key.
 
-The [Python version](../python/README.md) does the same job with more built-in tools, such as
+The [Python version](https://github.com/kvzsolt/Polymarket-Copy-Trading-Bot-Rust-Python/tree/main/python) does the same job with more built-in tools, such as
 trader discovery. The two do not share configuration files or a database.
 
 ## What it does
@@ -25,17 +25,42 @@ trader discovery. The two do not share configuration files or a database.
 
 ## Start in paper mode
 
-You need Rust 1.100 and PostgreSQL 16. Trades are read from a free public Polygon node until you
-set your own.
+You need PostgreSQL 16. Trades are read from a free public Polygon node until you set your own.
+
+For Linux on x86-64 with glibc 2.34 or newer, download the program from the
+[releases](https://github.com/kvzsolt/Polymarket-Copy-Trading-Bot-Rust-Python/releases) and unpack it:
+
+```bash
+tar xzf pmcopy-2.0.0-linux-x86_64.tar.gz
+cd pmcopy-2.0.0-linux-x86_64
+```
+
+On any other system, build it yourself with Rust 1.100:
 
 ```bash
 cd rust
 cargo build --release
-cp target/release/pmcopy .          # the bot reads ./config, ./migrations and ./secrets.env
+cp target/release/pmcopy .
+```
 
-createuser --pwprompt pmcopy        # or: POSTGRES_PASSWORD=... docker compose up -d postgres
+Create the database in your PostgreSQL:
+
+```bash
+createuser --pwprompt pmcopy
 createdb --owner pmcopy pmcopy
+```
 
+Or start one with Docker, with a password of your own:
+
+```bash
+docker run -d --name pmcopy-postgres --restart unless-stopped \
+  -e POSTGRES_USER=pmcopy -e POSTGRES_PASSWORD=change-me \
+  -p 127.0.0.1:5432:5432 -v pmcopy_postgres:/var/lib/postgresql/data postgres:16-alpine
+```
+
+The bot reads `./config`, `./migrations` and `./secrets.env`, so stay in its folder:
+
+```bash
 cp secrets.env.example secrets.env
 chmod 600 secrets.env               # fill in the DSN and your wallet address
 
@@ -131,4 +156,4 @@ trader file to signed live orders.
 
 You can lose all the money you give this bot. Copying a good trader is not a safe strategy: you
 buy later and often at a worse price. Check that Polymarket allows trading where you live. The
-software comes without any warranty, see [LICENSE](../LICENSE).
+software comes without any warranty, see [LICENSE](https://github.com/kvzsolt/Polymarket-Copy-Trading-Bot-Rust-Python/blob/main/LICENSE).

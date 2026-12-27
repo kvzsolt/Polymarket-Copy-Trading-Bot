@@ -1,8 +1,11 @@
 name: release-gate
 
+# The versions are released separately, with the tags python-v2.0.0 and rust-v2.0.0. Each release
+# tests its own version and gets the files that were built and tested here. A manual run does both
+# and attaches nothing.
 on:
   release:
-    types: [created, published]
+    types: [published]
   workflow_dispatch:
 
 permissions:
@@ -11,6 +14,7 @@ permissions:
 jobs:
   release-gate:
     name: release-gate (py${{ matrix.python-version }})
+    if: ${{ !startsWith(github.event.release.tag_name, 'rust-') }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -40,11 +44,26 @@ jobs:
           pip check
       - name: pytest (release-gate suite)
         run: pytest -m "release_gate" --maxfail=1 -q
+      - name: build the packages and try them in fresh environments
+        run: |
+          pip install --no-cache-dir build
+          python scripts/verify_package.py --dist-dir dist
+      - name: the tag names this version
+        if: github.event_name == 'release'
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: test -f "dist/polymarket_copy_trading_bot-${TAG#python-v}.tar.gz"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: python
+          path: python/dist/*
+          if-no-files-found: error
       - name: gate result
         run: echo "release-gate passed — live trading remains operator-gated"
 
   release-gate-rust:
     name: release-gate (rust)
+    if: ${{ !startsWith(github.event.release.tag_name, 'python-') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     defaults:
@@ -60,5 +79,57 @@ jobs:
       - run: cargo test --locked --release
       - run: cargo build --locked --release
       - run: target/release/pmcopy config validate
+      - name: pack the program with the files it needs
+        run: |
+          version=$(target/release/pmcopy --version | cut -d' ' -f2)
+          folder="pmcopy-$version-linux-x86_64"
+          grep -q "tar xzf $folder.tar.gz" README.md    # the start guide names this version
+          mkdir "$folder"
+          cp -r target/release/pmcopy config migrations secrets.env.example README.md ../LICENSE "$folder"
+          # The oldest system that the start guide promises: AlmaLinux 9 has glibc 2.34.
+          docker run --rm -v "$PWD/$folder:/bot:ro" -w /bot almalinux:9 ./pmcopy config validate
+          tar czf "$folder.tar.gz" "$folder"
+      - name: the tag names this version
+        if: github.event_name == 'release'
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: test -f "pmcopy-${TAG#rust-v}-linux-x86_64.tar.gz"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rust
+          path: rust/pmcopy-*.tar.gz
+          if-no-files-found: error
       - name: gate result
         run: echo "release-gate passed - live trading remains operator-gated"
+
+  # On its own, so that nothing that is built or tested can write to the repository.
+  attach:
+    needs: [release-gate, release-gate-rust]
+    if: ${{ !cancelled() && !failure() && github.event_name == 'release' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: files
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        # Repeating this job finishes an upload that broke off: GitHub keeps such a file with the
+        # state "starter". A file that is already attached is never replaced.
+        run: |
+          for file in files/*; do
+            name=${file##*/}
+            sum=$(sha256sum "$file" | cut -d' ' -f1)
+            attached=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" \
+              --jq ".assets[] | select(.name == \"$name\") | \"\(.state) \(.digest)\"")
+            case $attached in
+              "uploaded sha256:$sum") echo "$name is already attached"; continue ;;
+              starter*) gh release delete-asset "$TAG" "$name" --yes --repo "$GITHUB_REPOSITORY" ;;
+              ?*) echo "::error::$TAG already has a different $name"; exit 1 ;;
+            esac
+            gh release upload "$TAG" "$file" --repo "$GITHUB_REPOSITORY"
+          done
