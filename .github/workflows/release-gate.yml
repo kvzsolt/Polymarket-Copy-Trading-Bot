@@ -118,5 +118,18 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name }}
-        # Repeating the job after a failed upload replaces the files of this run.
-        run: gh release upload "$TAG" files/* --clobber --repo "$GITHUB_REPOSITORY"
+        # Repeating this job finishes an upload that broke off: GitHub keeps such a file with the
+        # state "starter". A file that is already attached is never replaced.
+        run: |
+          for file in files/*; do
+            name=${file##*/}
+            sum=$(sha256sum "$file" | cut -d' ' -f1)
+            attached=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" \
+              --jq ".assets[] | select(.name == \"$name\") | \"\(.state) \(.digest)\"")
+            case $attached in
+              "uploaded sha256:$sum") echo "$name is already attached"; continue ;;
+              starter*) gh release delete-asset "$TAG" "$name" --yes --repo "$GITHUB_REPOSITORY" ;;
+              ?*) echo "::error::$TAG already has a different $name"; exit 1 ;;
+            esac
+            gh release upload "$TAG" "$file" --repo "$GITHUB_REPOSITORY"
+          done
