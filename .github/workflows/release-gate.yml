@@ -84,7 +84,7 @@ jobs:
           version=$(target/release/pmcopy --version | cut -d' ' -f2)
           folder="pmcopy-$version-linux-x86_64"
           mkdir "$folder"
-          cp -r target/release/pmcopy config migrations secrets.env.example README.md ../LICENSE "$folder"
+          cp -r target/release/pmcopy config migrations docker-compose.yml secrets.env.example README.md ../LICENSE "$folder"
           tar czf "$folder.tar.gz" "$folder"
       - name: the tag names this version
         if: github.event_name == 'release'
@@ -115,4 +115,5 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name }}
-        run: gh release upload "$TAG" files/* --repo "$GITHUB_REPOSITORY"
+        # Repeating the job after a failed upload replaces the files of this run.
+        run: gh release upload "$TAG" files/* --clobber --repo "$GITHUB_REPOSITORY"

@@ -5,7 +5,7 @@ PostgreSQL, your own key. It talks to Polymarket directly, without an SDK.
 
 It starts in **paper** mode: real leader trades and real order books, simulated fills, no key.
 
-The [Python version](../python/README.md) does the same job with more built-in tools, such as
+The [Python version](https://github.com/kvzsolt/Polymarket-Copy-Trading-Bot-Rust-Python/tree/main/python) does the same job with more built-in tools, such as
 trader discovery. The two do not share configuration files or a database.
 
 ## What it does
@@ -25,14 +25,27 @@ trader discovery. The two do not share configuration files or a database.
 
 ## Start in paper mode
 
-You need Rust 1.100 and PostgreSQL 16. Trades are read from a free public Polygon node until you
-set your own.
+You need PostgreSQL 16. Trades are read from a free public Polygon node until you set your own.
+
+For 64-bit Linux, download the program from the [releases](https://github.com/kvzsolt/Polymarket-Copy-Trading-Bot-Rust-Python/releases)
+and unpack it:
+
+```bash
+tar xzf pmcopy-*-linux-x86_64.tar.gz
+cd pmcopy-*-linux-x86_64
+```
+
+Or build it yourself with Rust 1.100:
 
 ```bash
 cd rust
 cargo build --release
-cp target/release/pmcopy .          # the bot reads ./config, ./migrations and ./secrets.env
+cp target/release/pmcopy .
+```
 
+Stay in that folder, because the bot reads `./config`, `./migrations` and `./secrets.env`:
+
+```bash
 createuser --pwprompt pmcopy        # or: POSTGRES_PASSWORD=... docker compose up -d postgres
 createdb --owner pmcopy pmcopy
 
@@ -131,4 +144,4 @@ trader file to signed live orders.
 
 You can lose all the money you give this bot. Copying a good trader is not a safe strategy: you
 buy later and often at a worse price. Check that Polymarket allows trading where you live. The
-software comes without any warranty, see [LICENSE](../LICENSE).
+software comes without any warranty, see [LICENSE](https://github.com/kvzsolt/Polymarket-Copy-Trading-Bot-Rust-Python/blob/main/LICENSE).
